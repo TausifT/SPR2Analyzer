@@ -1,0 +1,287 @@
+# SPR2 Analyzer — User Manual
+
+This manual explains how to use every page of SPR2 Analyzer. For what the numbers mean and how they are calculated, see the [Explainer](EXPLAINER.md).
+
+**Shortcuts:** on macOS, use ⌘ wherever this manual says Ctrl, and ⌥ Option for Alt.
+
+## Contents
+1. [Installing](#1-installing)
+2. [Opening a measurement](#2-opening-a-measurement)
+3. [The main window](#3-the-main-window)
+4. [SPR Curves](#4-spr-curves)
+5. [Sensorgram](#5-sensorgram)
+6. [Events](#6-events)
+7. [Advanced Export](#7-advanced-export)
+8. [Kinetics](#8-kinetics)
+9. [Layer Solver](#9-layer-solver)
+10. [Temperature & Flow](#10-temperature--flow)
+11. [Settings](#11-settings)
+12. [Typical workflows](#12-typical-workflows)
+13. [Files the app writes](#13-files-the-app-writes)
+14. [Troubleshooting](#14-troubleshooting)
+
+---
+
+## 1. Installing
+
+**macOS:**
+1. Open the `.dmg` from the Releases page.
+2. Drag **SPR2 Analyzer** to Applications.
+3. The first time, right-click the app ▸ **Open**.
+
+**Windows:**
+1. Unzip the release.
+2. Double-click `windows\Install.bat`.
+3. Start the app from the Start menu or the desktop shortcut.
+
+The [README](../README.md) covers installing from source and uninstalling.
+
+## 2. Opening a measurement
+
+Any of these ways works:
+
+* **File ▸ Open…** (Ctrl+O), or the **Open…** button at the top right.
+* Drag a `.spr2` file onto the window.
+* Double-click a `.spr2` file in Explorer or Finder, after installing.
+* On macOS, drop a `.spr2` file on the Dock icon.
+* **File ▸ Open recent** lists the files you used last.
+
+A progress bar appears while a new file is read, which takes about 15 s for a large file. After that the file opens almost at once from the cache. **File ▸ Reload (ignore cache)** reads the file again from disk. **File ▸ Clear file cache** frees disk space.
+
+> **Dropbox / OneDrive users:** an online-only file is a 0-byte placeholder and opens with 0 scans. Make the file available offline first.
+
+## 3. The main window
+
+* **Header bar:** shows the file name and quick facts (scans, channels, duration, events, injections). It also has the **Theme** chooser and the **Open…** button.
+* **Pages (tabs):** SPR Curves, Sensorgram, Events, Advanced Export, Kinetics, Layer Solver, Temperature & Flow, Settings.
+* **Experiment panel (left):** a tree of the file's metadata: measurement, channels, calibration, hardware info, temperature control and parameter sets.
+* **Status bar (bottom):** a summary of the loaded file.
+* **Sections:** each page's controls are grouped in sections that fold away. Click a section title to collapse or expand it. The app remembers which sections are open.
+* **Themes:** **View ▸ Theme**, or the header chooser, switches between light themes (Daylight, Ocean, Sage, Rose) and dark themes (Midnight, Graphite). **Ctrl+T** moves to the next theme. **Ctrl+Alt+1…6** picks a theme directly.
+* **View** menu: shows or hides the side panels.
+
+### Working with graphs
+* **Mouse wheel / drag:** zoom or pan the time axis.
+* **Shift + wheel / drag:** zoom or pan the Y axis. This *pins* Y (📌). Click the pin to return to automatic Y.
+* **↕ button:** fits Y to the data you can see.
+* **Double-click:** moves the time cursor to that point.
+* **Right-click:** opens the plot menu (export, axis options).
+* **Image…** saves the graph as PNG, JPEG or SVG. **Copy data** copies the plotted values to the clipboard, ready to paste into Excel.
+
+## 4. SPR Curves
+
+This page shows the full SPR curves (reflectance against angle) of the scans you select.
+
+* **Scans list:** shows each scan's time and the minimum angle on each channel. Click a scan to show it. **Ctrl-click** or **Shift-click** selects several.
+* **X:** *Angle (deg)* or *Stepper position*.
+* **Y:** calibrated reflectance, raw values, the calibration spectrum, or the derivative.
+* **Show MP-SPR markers:** marks the minimum, TIR, steepest fall and centroid on each curve.
+* **Compare & history:**
+  * **Compare with scan:** overlays a second scan, which you choose with the slider.
+  * **History:** shows the N scans before the selected one.
+  * **Show first scan / Show init scan:** overlays the first scan, or the initial wide-range scan. **Full init range** shows the whole range of the initial scan.
+* **Export:**
+  * **Export .dto…** writes Winspall-compatible files, one per scan and channel.
+  * **Export CSV…** writes CSV or XLSX.
+  * **Image…** and **Copy data** work as on every graph.
+
+## 5. Sensorgram
+
+This page plots MP-SPR parameters over time. It is the main analysis page.
+
+**Graphs**
+* **Graph 1:** pick the parameter to plot, for example PeakMinAngle, TirAngle, PureKinetics or PeakMinIntensity−TirIntensity. All parameters are listed in the [Explainer](EXPLAINER.md#4-the-mp-spr-parameters).
+* **Double graph:** adds a second graph underneath with its own parameter, for example TirAngle to watch the bulk.
+* **Event lane:** shows numbered event badges above the graph. Click a badge to highlight its event; double-click it for details.
+* **Faint event lines:** draws vertical lines at events in a lighter style.
+
+**Time axis**
+* **Units:** s, min or h.
+* **t=0 at cursor:** sets the time origin at the cursor. **Reset t** restores it.
+
+**Reference channel**
+* Choose a **Reference** channel and a **Reference gain**. Each channel then shows `channel − gain × reference`.
+* **PureKinetics gain (G):**
+  1. Turn on the **Statistics region** and drag it over a pure bulk step, such as a buffer or DMSO change with no binding.
+  2. Click **Estimate from region**.
+  3. **All = Ch1** copies channel 1's G to every channel.
+* **Fixed angle:** set the angle used by FixedAngleIntensity. **Use steepest fall** sets it to the steepest-fall angle of the first scans and plots FixedAngleIntensity, like classic fixed-angle SPR.
+
+**Offsets**
+* **Auto-offset at cursor:** sets every channel to 0 at the time cursor.
+* You can type offsets for each channel in the table. **Clear offsets** resets them.
+
+**Processing**
+* **Smoothing:** a moving average over a number of scans.
+* **Remove spikes (bubbles/glitches):** removes disturbed scans and fills the gaps by interpolation.
+
+**Scaling**
+* **Normalised:** degrees or reflectance.
+* **millidegrees**
+* **Surface coverage (ng/cm²)**
+* **Custom:** your own angle and intensity factors and unit label.
+
+**Statistics region**
+Turn it on and drag the blue band. The table shows mean, Δ, slope per minute, RMS noise and the number of points for each channel.
+
+**Export**
+* **Export data…** writes CSV, tab-separated text or Excel.
+* **Advanced export ▶** sends the current view to the Advanced Export page.
+
+## 6. Events
+
+This page is a table of every event in the file: time, clock time, code, sample, concentration, flow and the raw comment.
+
+* Click a row to highlight its event on the sensorgram. Double-click a row, or click its badge, to open its details. From there you can zoom to the event, set t = 0 at it, or compare the nearest scan on the SPR Curves page.
+* **Add note…** adds your own event (code `NOTE`). It asks for a time (the cursor time is filled in) and a comment.
+* **Copy table / Export events…** copies the table or saves it to a file.
+* **Edit codes…** opens the event-code editor:
+  * Each code has a short name, a colour and a pattern (a regular expression).
+  * The pattern is matched against the event comment. Rules are tried from top to bottom, and the first match wins. The last rule catches everything else.
+  * **Add code / Remove / Restore defaults** manage the list.
+
+The **Events dock** next to the graphs shows the same list in a compact form.
+
+## 7. Advanced Export
+
+This page cuts injections out of the sensorgram, corrects their baselines and exports them for Scrubber2, TraceDrawer or the Kinetics page.
+
+1. **Source:** pick the channel. **Refresh from sensorgram** picks up any changes you made on the Sensorgram page.
+2. **Cursors:** four cursors mark each injection: **Base s.** (baseline start), **Inj s.** (injection start), **Inj e.** (injection end) and **Tail** (end of dissociation). Drag them on the graph, or type their times.
+   * **Lock cursors to Inj s.** moves all four together.
+   * Double-click an injection event to place the cursors there.
+3. **Injection:** enter a **Name** and a **Concentration** with unit.
+4. **Baseline correction:** *No correction*, *Baseline slope*, *Baseline level*, or *Slope and level*. The correction uses the window from Base s. to Inj s.
+5. Click **>> Add injection**. The injection is added to **Collected injections**.
+
+**Faster: automatic cutting.**
+1. Under **Auto-cut timing**, set **Baseline before**, **Injection length** and **Dissociation after**.
+2. Under **Injection events**, tick **Only injection events** to filter the list.
+3. Click **Add ALL injection events**. Every injection is cut with that timing.
+
+**Export:**
+* **Export Scrubber2…**
+* **Export TraceDrawer…** (text import format)
+* **Export CSV/XLSX…**
+* **Send to Kinetics ▶**
+
+**Save step table… / Import step table…** saves and reloads the list of injections as JSON, so you can repeat the same analysis on another file.
+
+## 8. Kinetics
+
+Choose the **Method** first.
+
+### Multi-cycle (separate injections)
+1. Send curves from Advanced Export. They appear under **Curves**, with their concentrations.
+2. Untick any curves you don't want to fit.
+3. **Fit options:**
+   * **Initial ka / kd:** starting guesses.
+   * **Fit window:** fits only this much time after the injection start (0 = all).
+   * **Fit bulk (RI) jump per curve**
+   * **Local Rmax per curve**
+4. Click **Fit 1:1 kinetics**. **Results** shows ka, kd, KD, Rmax, the bulk terms, RMS residual and reduced χ². The graph overlays the fit on the data.
+5. **Steady-state affinity** fits KD from the response at the end of each injection. The **Report window** sets how long before the injection end the response is averaged.
+
+### Kinetic titration (single-cycle)
+1. Choose the **Channel** and the time range (**Start / End**), or click **Use Sensorgram view range**.
+2. **Baseline before 1st inj.:** the mean of this window is set to zero.
+3. **Injections (low → high):** list each injection's start, length and concentration.
+   * **Fill from INJ events in range** fills the list from the events. **Injection length** sets the contact time used.
+   * **Dilution series…** fills the concentrations from a top concentration and a dilution factor.
+   * **Add / Remove** edit the list by hand.
+4. Optionally tick **Fit bulk (RI) jump per injection** and **Fit linear baseline drift**.
+5. Click **Fit kinetic titration**.
+
+**Copy results** copies the results table. **Export data + fit…** saves the data and the fitted curves. **Image…** saves the graph.
+
+## 9. Layer Solver
+
+This page fits a multilayer optical model to one SPR curve.
+
+1. **Data:** choose the **Channel** and **Scan**, or click **Use scan selected in SPR Curves**. The wavelength and prism index are shown.
+2. **Layer stack:** the top row is the prism and the bottom row is the bulk medium.
+   * Each row has a thickness (nm), n and k. Tick the values the fit may change.
+   * **Insert layer / Remove layer** edit the stack.
+   * The material list fills n and k for Au, Cr, Ti, water, PBS, air, protein, SiO₂ or polymer at the current wavelength.
+   * **Load preset** starts from a standard stack: gold sensor in water, PBS or air, or gold + adlayer in PBS.
+   * **Save model… / Load model…** save and reload the stack as JSON.
+3. **Fit options:** **Fit angle offset**, **Fit intensity scale**, **Fit background**.
+4. **Run:**
+   * **Simulate** draws the model without fitting.
+   * **Fit** fits the ticked values. **Results** shows the fitted values and the residual.
+5. **Fit over time:** fits every Nth scan and plots the free values (for example the layer thickness) against time.
+
+**Tip:** fit the bare chip first, with Cr and Au thickness free, in buffer. Then fix those values, add your layer, and fit only its thickness (and n if needed).
+
+## 10. Temperature & Flow
+
+This page plots the actual and set temperatures of the laser, flow cell and prism, and the pump speed, over the whole measurement. Under **Other scan metadata**, you can plot any other value recorded with each scan. **Image…** saves the graph.
+
+## 11. Settings
+
+**MP-SPR parameter calculation.** These control how the parameters are found:
+* Peak parabola half-width (default 0.30°)
+* Smoothing window (9 points)
+* TIR derivative window (11 points)
+* TIR and steepest-fall locate half-widths
+* TIR intensity read offset (0.22°)
+* Centroid level (R = 0.40)
+* Peak width level (0.25)
+* Weighted centroid power (2)
+* **Search SPR minimum only above the TIR edge**
+* **Normalise with instrument calibration spectrum**
+
+**Angle conversion.** These set how stepper position becomes angle:
+* Prism apex angle
+* n of air at calibration
+* Global angle offset
+
+Click **Apply & recompute** to recalculate all parameters with the new settings. **Restore defaults** returns to values that match the BioNavis Data Viewer.
+
+## 12. Typical workflows
+
+**Quick look at a binding experiment**
+1. Open the file.
+2. Go to **Sensorgram** and pick Graph 1 = PeakMinAngle.
+3. Choose **Units = min**, **Scaling = millidegrees**, and tick **Remove spikes**.
+4. Double-click just before the first injection, then click **Auto-offset at cursor**.
+5. Click **Image…** for a figure, or **Export data…** for the numbers.
+
+**Kinetics from a multi-cycle run**
+1. On **Sensorgram**, set a reference channel if you have one.
+2. On **Advanced Export**, set the auto-cut timing, then click **Add ALL injection events**.
+3. Enter the concentrations and choose *Slope and level* correction.
+4. Click **Send to Kinetics ▶**.
+5. Click **Fit 1:1 kinetics**, then **Steady-state affinity** to check KD.
+
+**Layer thickness**
+1. On **SPR Curves**, select a scan before deposition and one after.
+2. On **Layer Solver**, fit the bare chip on the first scan.
+3. Add a layer, choose the second scan, and fit its thickness.
+4. Use **Fit over time** to follow the growth.
+
+## 13. Files the app writes
+
+| What | Format |
+|---|---|
+| Sensorgram, curves, events | CSV, tab-separated text, Excel `.xlsx` |
+| SPR curves for Winspall | `.dto` (one file per scan and channel) |
+| Injections | Scrubber2 text, TraceDrawer text |
+| Step tables, layer models | `.json` |
+| Graphs | PNG, JPEG, SVG |
+
+**Cache and settings**
+* **Windows:** cache in `%LOCALAPPDATA%\SPR2Analyzer\cache`; settings in the registry under `HKCU\Software\SPR2Analyzer`.
+* **macOS:** cache in `~/Library/Caches/SPR2Analyzer`; settings in `~/Library/Preferences/com.spr2analyzer.SPR2Analyzer.plist`.
+
+## 14. Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| File opens with **0 scans** | It is probably a cloud placeholder (Dropbox, OneDrive or iCloud). Make it available offline, then use **File ▸ Reload (ignore cache)**. |
+| macOS says the app **can't be opened** | Right-click it ▸ **Open**. If that doesn't help, run `xattr -dr com.apple.quarantine "/Applications/SPR2 Analyzer.app"` in Terminal. |
+| Windows: **No compatible Python found** | Install Python 3.12 from python.org, or accept the winget offer. Then run `Install.bat` again. |
+| Package installation failed | Check the internet connection and run the installer again. It starts over cleanly. |
+| Numbers differ slightly from the Data Viewer | On **Settings**, click **Restore defaults**, then **Apply & recompute**. |
+| Graph Y stuck after zooming | Y is pinned (📌). Click the pin or the ↕ button. |
+| Something looks wrong after an update | **File ▸ Clear file cache**, then open the file again. |

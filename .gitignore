@@ -1,0 +1,7 @@
+# Build output (download the app from the GitHub Releases page instead)
+/build/
+/dist/
+mac/packaging/*.icns
+__pycache__/
+*.pyc
+.DS_Store
