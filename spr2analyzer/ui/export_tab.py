@@ -219,7 +219,7 @@ class ExportTab(QtWidgets.QWidget):
         """Current sensorgram processing (param/reference/smoothing/scale), time in seconds."""
         ch = max(0, self.cmb_src.currentIndex())
         name = self.sg.cmb_p1.currentText()
-        t, y = self.sg.processed(name, ch, apply_offset=False)
+        t, y = self.sg.processed(name, ch)
         return self.s.time_s.copy(), y, name, ch
 
     def reload(self):
@@ -233,7 +233,7 @@ class ExportTab(QtWidgets.QWidget):
         self.plot_bot.setLabel("left", ylab)
         ref = self.sg.cmb_ref.currentText()
         self.lbl_src.setText(f"<i>Data: {name}, reference {ref}, smoothing {self.sg.sp_smooth.value()}, "
-                             f"{self.sg.cmb_scale.currentText()} (set on the Sensorgram page)</i>")
+                             f"{self.sg.cmb_scale.currentText()}, Y offset {self.sg.offsets.get(ch, 0.0):.6g} (set on the Sensorgram page)</i>")
 
     def _fill_events(self):
         if self.s is None:

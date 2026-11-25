@@ -50,6 +50,16 @@ A progress bar appears while a new file is read, which takes about 15 s for a la
 
 > **Dropbox / OneDrive users:** an online-only file is a 0-byte placeholder and opens with 0 scans. Make the file available offline first.
 
+### Saving an analysis
+**File ▸ Save analysis** (Ctrl+S) writes `<measurement>.spra` next to the `.spr2` file. The next time that `.spr2` is opened, the analysis comes back by itself, and the fits are re-run. It holds:
+* Sensorgram: parameter, reference, offsets, t = 0, smoothing, scaling, PureKinetics gains, cursor and zoom.
+* Advanced Export cursors and cut injections, and the Kinetics curves, injection table, channels and options.
+* Settings, the layer model, and notes added in the app.
+
+A `*` in the title bar means there are unsaved changes. The app asks before closing the file or quitting.
+* **Save analysis as…** (Ctrl+Shift+S) saves under another name.
+* **Load analysis…** applies a saved analysis to the open file, for example the same injection scheme on a repeat experiment.
+
 ## 3. The main window
 
 * **Header bar:** shows the file name and quick facts (scans, channels, duration, events, injections). It also has the **Theme** chooser and the **Open…** button.
@@ -110,6 +120,7 @@ This page plots MP-SPR parameters over time. It is the main analysis page.
 **Offsets**
 * **Auto-offset at cursor:** sets every channel to 0 at the time cursor.
 * You can type offsets for each channel in the table. **Clear offsets** resets them.
+* The offsets carry over to Advanced Export and Kinetics. In Advanced Export, the *Baseline level* corrections re-zero each cut on its own baseline.
 
 **Processing**
 * **Smoothing:** a moving average over a number of scans.
@@ -183,16 +194,36 @@ Choose the **Method** first.
 5. **Steady-state affinity** fits KD from the response at the end of each injection. The **Report window** sets how long before the injection end the response is averaged.
 
 ### Kinetic titration (single-cycle)
-1. Choose the **Channel** and the time range (**Start / End**), or click **Use Sensorgram view range**.
-2. **Baseline before 1st inj.:** the mean of this window is set to zero.
+1. Tick one or more **Channels**, and set the time range (**Start / End**), or click **Use Sensorgram view range**. With several channels, each is fitted on its own and the results are averaged. This only makes sense if the channels are replicates.
+2. **Baseline before 1st inj.:** the mean of this window is set to zero. Channels with an offset on the Sensorgram page keep that baseline instead.
 3. **Injections (low → high):** list each injection's start, length and concentration.
    * **Fill from INJ events in range** fills the list from the events. **Injection length** sets the contact time used.
    * **Dilution series…** fills the concentrations from a top concentration and a dilution factor.
    * **Add / Remove** edit the list by hand.
+   * Each injection is shaded in its own colour, with its number and concentration at the top of the graph.
 4. Optionally tick **Fit bulk (RI) jump per injection** and **Fit linear baseline drift**.
 5. Click **Fit kinetic titration**.
+   * **One channel:** Results shows ka, kd, KD = kd/ka, Rmax, RMS and χ², with standard errors.
+   * **Several channels:** Results shows a row per channel, then mean ± SD, with the SEM in brackets.
 
-**Copy results** copies the results table. **Export data + fit…** saves the data and the fitted curves. **Image…** saves the graph.
+**Isotherm.** The lower graph plots the response against concentration (log axis), one point per injection:
+* Open squares are the response averaged over the last **Isotherm report window** seconds of each injection.
+* Filled circles are **Req**, the equilibrium response extrapolated with kobs = ka·C + kd from the fit.
+* Both get a Langmuir fit, Req = Rmax·C/(KD + C). The dashed curve is the isotherm predicted by the kinetic fit.
+* If a fit shows no saturation (KD more than 10× the top concentration), it is reported as *not determined*.
+
+**Error bars:**
+* With one channel, they are standard errors from the signal noise. For Req, the error is divided by the fraction of equilibrium reached. These bars do not include the uncertainty in kobs.
+* With several channels, they are the SD between channels, and the Langmuir fits are weighted by the SEM.
+
+If the injections stay far from equilibrium, the kinetic KD is the better estimate.
+
+**Copy results** copies the results text. **Image…** saves the graph. **Export data + fit…** saves either:
+* an Excel file with three sheets:
+  * **Summary:** the report, injections and kinetic fit, with mean, SD and SEM rows.
+  * **Isotherm:** the per-injection table and the KD from each method.
+  * **Sensorgram:** time, response, fit and residual per channel.
+* or two CSV files, one with the report tables and one with the sensorgram.
 
 ## 9. Layer Solver
 
@@ -268,6 +299,8 @@ Click **Apply & recompute** to recalculate all parameters with the new settings.
 | SPR curves for Winspall | `.dto` (one file per scan and channel) |
 | Injections | Scrubber2 text, TraceDrawer text |
 | Step tables, layer models | `.json` |
+| Saved analyses | `.spra` (JSON, next to the `.spr2`) |
+| Kinetic titration | Excel `.xlsx` (Summary, Isotherm, Sensorgram) or two CSV files |
 | Graphs | PNG, JPEG, SVG |
 
 **Cache and settings**
@@ -283,5 +316,6 @@ Click **Apply & recompute** to recalculate all parameters with the new settings.
 | Windows: **No compatible Python found** | Install Python 3.12 from python.org, or accept the winget offer. Then run `Install.bat` again. |
 | Package installation failed | Check the internet connection and run the installer again. It starts over cleanly. |
 | Numbers differ slightly from the Data Viewer | On **Settings**, click **Restore defaults**, then **Apply & recompute**. |
+| A saved analysis doesn't come back | The `.spra` must sit next to the `.spr2` and have the same name. Otherwise use **File ▸ Load analysis…**. |
 | Graph Y stuck after zooming | Y is pinned (📌). Click the pin or the ↕ button. |
 | Something looks wrong after an update | **File ▸ Clear file cache**, then open the file again. |

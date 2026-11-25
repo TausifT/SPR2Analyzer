@@ -1,6 +1,7 @@
 """Kinetic and affinity fitting of injection curves (TraceDrawer-style 1:1 Langmuir)."""
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -104,18 +105,43 @@ def fit_global_11(curves, fit_bulk=True, local_rmax=False, ka0=1e5, kd0=1e-3, t_
             "chi2": chi2, "errors": errs, "fits": fits}
 
 
-def steady_state_affinity(conc, req):
-    """Fit Req = Rmax*C/(KD + C). Returns (KD, Rmax, fitted function)."""
+def steady_state_affinity(conc, req, sigma=None, full=False):
+    """Fit Req = Rmax*C/(KD + C). Returns (KD, Rmax, fitted function); with full=True also
+    a dict with standard errors and R²."""
     conc = np.asarray(conc, float)
     req = np.asarray(req, float)
     ok = np.isfinite(conc) & np.isfinite(req) & (conc > 0)
+    if sigma is not None:
+        sigma = np.asarray(sigma, float)
+        ok &= np.isfinite(sigma) & (sigma > 0)
     conc, req = conc[ok], req[ok]
+    sg = sigma[ok] if sigma is not None else None
     if conc.size < 2:
         raise ValueError("Need >= 2 concentrations")
     f = lambda c, KD, Rmax: Rmax * c / (KD + c)
-    p0 = [np.median(conc), req.max() * 1.2 if req.max() > 0 else 1.0]
-    p, cov = curve_fit(f, conc, req, p0=p0, bounds=([0, -np.inf], [np.inf, np.inf]), maxfev=20000)
-    return float(p[0]), float(p[1]), (lambda c: f(np.asarray(c, float), *p))
+    best = None
+    for kd0 in (np.median(conc), conc.min(), conc.max(), 10 * conc.max()):
+        p0 = [kd0, max(req.max(), 1e-12) * (1 + kd0 / conc.max())]
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                p, cov = curve_fit(f, conc, req, p0=p0, sigma=sg, absolute_sigma=False,
+                                   bounds=([0, -np.inf], [np.inf, np.inf]), maxfev=20000)
+        except Exception:  # noqa: BLE001
+            continue
+        r = req - f(conc, *p)
+        if best is None or r @ r < best[2]:
+            best = (p, cov, float(r @ r))
+    if best is None:
+        raise ValueError("Langmuir fit did not converge")
+    p, cov, ss = best
+    fn = (lambda c: f(np.asarray(c, float), *p))
+    if not full:
+        return float(p[0]), float(p[1]), fn
+    se = np.sqrt(np.clip(np.diag(cov), 0, None)) if np.all(np.isfinite(cov)) else [np.nan, np.nan]
+    tot = float(((req - req.mean()) ** 2).sum())
+    return float(p[0]), float(p[1]), fn, {"KD_se": float(se[0]), "Rmax_se": float(se[1]),
+                                         "r2": 1 - ss / tot if tot > 0 else np.nan, "n": int(conc.size)}
 
 
 # ------------------------------------------------------------ kinetic titration
@@ -208,3 +234,49 @@ def fit_titration(t, y, schedule, fit_bulk=True, fit_drift=False, ka0=1e5, kd0=1
             "bulk": [float(b) for b in B] if B is not None else [], "drift": float(d),
             "chi2": chi2, "errors": errs, "t": t, "y": y, "fit": model(sol.x, t),
             "rms": float(np.sqrt(np.mean(sol.fun ** 2)))}
+
+
+def titration_isotherm(t, y, schedule, report_s=10.0, result=None):
+    """Response vs concentration for a kinetic titration, one point per injection.
+
+    observed : mean response in the last `report_s` seconds of the injection (minus the fitted
+               bulk jump of that injection when a fit result is given)
+    start    : mean response in the `report_s` seconds before the injection started
+    frac     : fraction of the way to equilibrium reached at the end of the injection,
+               1 - exp(-(ka*C + kd)*length), from the kinetic fit
+    Req      : equilibrium response extrapolated from start → observed with the fitted
+               kobs:  Req = (R_end - R_start*E) / (1 - E),  E = exp(-kobs*length).
+               Its error grows as 1/frac, so short injections give uncertain Req."""
+    t = np.asarray(t, float)
+    y = np.asarray(y, float)
+    rows = []
+    for k, (a, b, c) in enumerate(schedule):
+        me = (t >= b - report_s) & (t <= b) & np.isfinite(y)
+        ms = (t >= a - report_s) & (t < a) & np.isfinite(y)
+        if not me.any():
+            continue
+        r_end = float(np.mean(y[me]))
+        se_end = float(np.std(y[me], ddof=1) / np.sqrt(me.sum())) if me.sum() > 2 else np.nan
+        r_start = float(np.mean(y[ms])) if ms.any() else 0.0
+        row = {"k": k, "conc": c, "start": r_start, "observed": r_end, "observed_se": se_end,
+               "frac": np.nan, "Req": np.nan, "Req_se": np.nan}
+        if result is not None:
+            if result.get("bulk"):
+                row["observed"] = r_end - result["bulk"][k]
+                # back-to-back injections: the window before this one lies inside the previous injection
+                mid = a - report_s / 2
+                for j, (aj, bj, _) in enumerate(schedule):
+                    if j != k and aj <= mid < bj:
+                        r_start -= result["bulk"][j]
+                        row["start"] = r_start
+            kobs = result["ka"] * c + result["kd"]
+            E = float(np.exp(-kobs * (b - a)))
+            row["frac"] = 1.0 - E
+            if 1.0 - E > 1e-6:
+                row["Req"] = (row["observed"] - r_start * E) / (1.0 - E)
+                noise = result.get("rms", se_end)
+                row["Req_se"] = float(np.hypot(noise / np.sqrt(max(me.sum(), 1)), noise * E / np.sqrt(max(ms.sum(), 1)))
+                                      / (1.0 - E))
+            row["Req_model"] = result["ka"] * c * result["Rmax"] / kobs if kobs > 0 else np.nan
+        rows.append(row)
+    return rows

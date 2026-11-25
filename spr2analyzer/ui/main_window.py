@@ -1,6 +1,7 @@
 """Main application window."""
 from __future__ import annotations
 
+import json
 import os
 import sys
 import traceback
@@ -19,6 +20,7 @@ from .export_tab import ExportTab
 from .kinetics_tab import KineticsTab
 from .layer_tab import LayerTab
 from .misc_tabs import InstrumentTab, SettingsTab
+from . import project
 from .sensorgram_tab import SensorgramTab
 
 
@@ -59,6 +61,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self.setAcceptDrops(True)
         self.s = None
         self.loader = None
+        self.user_notes = []          # notes added in this app (saved with the analysis)
+        self.project_fn = None        # .spra file of the current analysis
+        self._pending_state = None    # state to restore after a (re)load
+        self._opening = False
+        self._mark_clean_after = False
+        self._saved_sig = None
+        self._dirty = False
         self.qs = QtCore.QSettings("SPR2Analyzer", "SPR2Analyzer")
         Section._settings = self.qs
 
@@ -159,6 +168,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self.recent_menu = fm.addMenu("Open &recent")
         fm.addAction("Reload (ignore cache)", self.reload_nocache)
         fm.addSeparator()
+        a = fm.addAction("&Save analysis", self.save_project)
+        a.setShortcut(QtGui.QKeySequence.Save)
+        a.setToolTip("Save every setting, cut, injection table and fit input next to the .spr2 file")
+        a = fm.addAction("Save analysis &as…", lambda: self.save_project(ask=True))
+        a.setShortcut(QtGui.QKeySequence("Ctrl+Shift+S"))
+        fm.addAction("&Load analysis…", self.load_project_dialog)
+        fm.addSeparator()
         fm.addAction("Export sensorgram…", lambda: (self.tabs.setCurrentWidget(self.sg), self.sg.export_data()))
         fm.addAction("Export SPR curves (.dto)…", lambda: (self.tabs.setCurrentWidget(self.curves), self.curves.export_dto()))
         fm.addAction("Export experiment summary…", self.export_summary)
@@ -198,6 +214,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.sg.legend.editRequested.connect(self._edit_codes)
         self.tabs.currentChanged.connect(self._tab_changed)
         self._update_recent()
+        self._dirty_timer = QtCore.QTimer(self)
+        self._dirty_timer.timeout.connect(self._update_dirty)
+        self._dirty_timer.start(1500)
         st = self.qs.value("geometry")
         if st:
             self.restoreGeometry(st)
@@ -213,6 +232,9 @@ class MainWindow(QtWidgets.QMainWindow):
     def open_file(self, fn, use_cache=True):
         if self.loader is not None and self.loader.isRunning():
             return
+        if not self._maybe_save():
+            return
+        self._opening = True
         self.qs.setValue("lastdir", os.path.dirname(fn))
         self._add_recent(fn)
         self.prog.setVisible(True)
@@ -231,6 +253,11 @@ class MainWindow(QtWidgets.QMainWindow):
     def recompute(self):
         if self.s is None:
             return
+        if self._pending_state is None:          # keep the analysis through a reprocess
+            try:
+                self._pending_state = project.capture(self)
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
         self.prog.setVisible(True)
         self.loader = Loader(session=self.s)
         self.loader.progress.connect(self._progress)
@@ -243,6 +270,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.status_lbl.setText(msg)
 
     def _failed(self, msg):
+        self._opening = False
+        self._pending_state = None
         self.prog.setVisible(False)
         self.status_lbl.setText("")
         if msg:
@@ -270,6 +299,20 @@ class MainWindow(QtWidgets.QMainWindow):
             except Exception:
                 traceback.print_exc()
         self._fill_info()
+        st, self._pending_state = self._pending_state, None
+        if self._opening:
+            self._opening = False
+            self.user_notes = []
+            self.project_fn = None
+            self._mark_clean_after = True
+            pf = project.project_path(m.path)
+            if st is None and os.path.isfile(pf):
+                try:
+                    st = project.load(pf)
+                    self.project_fn = pf
+                except Exception as e:  # noqa: BLE001
+                    error(self, f"Could not read the saved analysis {pf}:\n{e}")
+        QtCore.QTimer.singleShot(0, lambda: self._after_load(st))
         dur = s.time_s[-1] if s.n_scans else 0
         self.status_lbl.setText(f"{os.path.basename(m.path)}: {m.n_scans} scans × {m.n_channels} channels, "
                                 f"{len(m.pos) if m.pos is not None else 0} points/scan, duration {fmt_time(dur)}, "
@@ -398,7 +441,9 @@ class MainWindow(QtWidgets.QMainWindow):
         txt, ok = QtWidgets.QInputDialog.getText(self, "Add note", "Comment:")
         if not ok:
             return
-        self.s.m.events.append(spr2io.Event(time_s=t * 60, type="note", comment=txt))
+        ev = spr2io.Event(time_s=t * 60, type="note", comment=txt)
+        self.s.m.events.append(ev)
+        self.user_notes.append(ev)
         self.hub.rebuild()
 
     def _scan_selected(self, sc):
@@ -412,6 +457,106 @@ class MainWindow(QtWidgets.QMainWindow):
         w = self.tabs.widget(i)
         if w is self.exp and self.s is not None:
             self.exp.reload()
+
+    # ------------------------------------------------------- saved analysis
+    def _after_load(self, st):
+        if self.loader is not None and self.loader.isRunning():
+            QtCore.QTimer.singleShot(50, lambda: self._after_load(st))
+            return
+        if st:
+            try:
+                if not project.restore(self, st):
+                    return                       # reprocessing with the saved settings; comes back here
+            except Exception as e:  # noqa: BLE001
+                traceback.print_exc()
+                error(self, f"The saved analysis could only be partly restored:\n{e}")
+            if self.project_fn:
+                self.statusBar().showMessage(f"Restored saved analysis {os.path.basename(self.project_fn)}", 8000)
+        if self._mark_clean_after:
+            self._mark_clean_after = False
+            self._mark_clean()
+        self._update_dirty()
+
+    def _sig(self):
+        st = project.capture(self, light=True)
+        st.pop("tab", None)
+        return json.dumps(st, sort_keys=True, default=str)
+
+    def _mark_clean(self):
+        try:
+            self._saved_sig = self._sig() if self.s is not None else None
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+            self._saved_sig = None
+        self._update_dirty()
+
+    def _update_dirty(self):
+        if self.s is None or (self.loader is not None and self.loader.isRunning()) or self._mark_clean_after:
+            return
+        try:
+            self._dirty = self._saved_sig is not None and self._sig() != self._saved_sig
+        except Exception:  # noqa: BLE001
+            self._dirty = False
+        name = os.path.basename(self.s.m.path)
+        self.setWindowTitle(f"SPR2 Analyzer {__version__} — {name}" + ("  *" if self._dirty else ""))
+
+    def save_project(self, ask=False):
+        if self.s is None:
+            return False
+        fn = self.project_fn or project.project_path(self.s.m.path)
+        if ask or not os.access(os.path.dirname(fn) or ".", os.W_OK):
+            fn, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save analysis", fn,
+                                                          f"SPR2 Analyzer analysis (*{project.EXT})")
+            if not fn:
+                return False
+            if not fn.lower().endswith(project.EXT):
+                fn += project.EXT
+        try:
+            project.save(self, fn)
+        except Exception as e:  # noqa: BLE001
+            error(self, f"Could not save the analysis:\n{e}")
+            return False
+        self.project_fn = fn
+        self._mark_clean()
+        self.statusBar().showMessage(f"Analysis saved to {fn}", 8000)
+        return True
+
+    def load_project_dialog(self):
+        if self.s is None:
+            info(self, "Open the measurement (.spr2) first, then load an analysis onto it.")
+            return
+        d = os.path.dirname(self.project_fn or self.s.m.path)
+        fn, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Load analysis", d,
+                                                      f"SPR2 Analyzer analysis (*{project.EXT});;All files (*)")
+        if not fn:
+            return
+        try:
+            st = project.load(fn)
+        except Exception as e:  # noqa: BLE001
+            error(self, f"Could not read {fn}:\n{e}")
+            return
+        if st.get("spr2") and st["spr2"] != os.path.basename(self.s.m.path):
+            self.statusBar().showMessage(f"Applied the analysis saved for {st['spr2']} to this file", 8000)
+        same = os.path.normcase(os.path.abspath(fn)) == os.path.normcase(project.project_path(self.s.m.path))
+        if same:
+            self.project_fn = fn
+            self._mark_clean_after = True
+        self._after_load(st)
+
+    def _maybe_save(self):
+        """Ask to save unsaved changes. False = cancel the action."""
+        self._update_dirty()
+        if self.s is None or not self._dirty:
+            return True
+        b = QtWidgets.QMessageBox.question(
+            self, "SPR2 Analyzer", f"Save the analysis of {os.path.basename(self.s.m.path)} before closing it?",
+            QtWidgets.QMessageBox.Save | QtWidgets.QMessageBox.Discard | QtWidgets.QMessageBox.Cancel,
+            QtWidgets.QMessageBox.Save)
+        if b == QtWidgets.QMessageBox.Cancel:
+            return False
+        if b == QtWidgets.QMessageBox.Save:
+            return self.save_project()
+        return True
 
     # ------------------------------------------------------------- misc
     def export_summary(self):
@@ -484,6 +629,9 @@ T = gain·(act−offset)/10⁶ °C""")
                 break
 
     def closeEvent(self, e):
+        if not self._maybe_save():
+            e.ignore()
+            return
         self.qs.setValue("geometry", self.saveGeometry())
         super().closeEvent(e)
 
