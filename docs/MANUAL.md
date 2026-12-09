@@ -206,10 +206,12 @@ Choose the **Method** first.
    * **1:1 + mass transport:** binding is slowed by transport of analyte to the surface. Adds km.
    * **Cooperative (Hill):** the rate grows as Cⁿ. Use it when the response rises faster than the concentration (oligomers, avidity, cooperativity). Reports n and K½ instead of KD.
    * **Heterogeneous ligand (2 sites):** two independent 1:1 sites, each with its own ka, kd and Rmax. Site 1 is the tighter one.
+   * **One-phase association, each injection:** every injection is fitted on its own with Y = Y0 + (Plateau − Y0)(1 − e^(−kobs·t)), as in GraphPad Prism. ka and kd come from a weighted straight line through kobs vs C. KD also comes from a Langmuir fit to the plateaus. Results list kobs, t½, Y0, plateau and span per injection. An injection that is almost straight has no defined plateau; it is flagged and left out of the isotherm.
 
    If the 1:1 fit draws near-straight segments through curved data, try the other models and compare the RMS residual.
-5. Optionally tick **Fit bulk (RI) jump per injection** and **Fit linear baseline drift**.
-6. Click **Fit kinetic titration**.
+5. **Start each injection at the measured response** (on by default) restarts the model at the measured response at every injection start and end. Each injection's fit then starts where its data start, and ka, kd and Rmax stay shared. Untick it for one continuous model curve through the whole titration.
+6. Optionally tick **Fit bulk (RI) jump per injection** and **Fit linear baseline drift**. These and the restart option do not apply to the one-phase model.
+7. Click **Fit kinetic titration**.
    * **One channel:** Results shows ka, kd, KD = kd/ka (K½ for Hill), Rmax, the model's own parameters, RMS and χ², with standard errors.
    * **Several channels:** Results shows a row per channel, then mean ± SD, with the SEM in brackets.
    * A warning appears if kd runs to its lower limit. That means the data hold too little dissociation to measure kd, and KD is only an upper limit.
@@ -236,7 +238,7 @@ If the injections stay far from equilibrium, the kinetic KD is the better estima
 **Export individual curves…** cuts the titration into one curve per injection and ticked channel. Each curve runs from its injection start to the next injection; the last one includes the dissociation. Time is in seconds from the injection start.
 * **Format:** Excel (a Curves sheet and a Curve list sheet), CSV, TraceDrawer text or Scrubber2 text.
 * **Start each curve at zero** subtracts each curve's response at its injection start, so the curves overlay.
-* **Include the fitted curves** adds the model fit next to each curve (Excel and CSV only).
+* **Include the fitted curves** adds the model fit next to each curve (Excel and CSV only). The fit is shifted by the same amount as the data, so both start together.
 
 ## 9. Layer Solver
 

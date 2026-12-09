@@ -151,8 +151,10 @@ def steady_state_affinity(conc, req, sigma=None, full=False):
 # concentration (0 between injections), so the 1:1 model is solved piecewise exactly:
 #     R(t) = Req + (R0 - Req) * exp(-(ka*C + kd) * (t - t0)),   Req = ka*C*Rmax / (ka*C + kd)
 
-def titration_model(t, schedule, ka, kd, Rmax, bulks=None, R0=0.0):
-    """schedule: list of (t_start, t_end, conc_M) sorted by time; t in seconds."""
+def titration_model(t, schedule, ka, kd, Rmax, bulks=None, R0=0.0, anchors=None):
+    """schedule: list of (t_start, t_end, conc_M) sorted by time; t in seconds.
+    anchors: {segment start time: response}; the model restarts from that response there
+    (used to start every injection at the measured response)."""
     t = np.asarray(t, float)
     out = np.full_like(t, R0)
     bounds = []
@@ -169,6 +171,8 @@ def titration_model(t, schedule, ka, kd, Rmax, bulks=None, R0=0.0):
             a = t.min() if t.size else 0.0
         if b <= a:
             continue
+        if anchors and a in anchors:
+            R = anchors[a]
         kobs = ka * c + kd
         Req = ka * c * Rmax / kobs if (c > 0 and kobs > 0) else 0.0
         m = (t >= a) & (t < b)
@@ -187,6 +191,7 @@ TITRATION_MODELS = {
     "mt": "1:1 + mass transport",
     "hill": "Cooperative (Hill)",
     "het": "Heterogeneous ligand (2 sites)",
+    "opa": "One-phase association, each injection",
 }
 
 
@@ -201,7 +206,7 @@ def _segments(schedule):
     return out
 
 
-def _mt_model(t, schedule, ka, kd, Rmax, km, bulks=None):
+def _mt_model(t, schedule, ka, kd, Rmax, km, bulks=None, anchors=None):
     """1:1 binding limited by transport to the surface (two-compartment model):
     dR/dt = (ka·C·(Rmax−R) − kd·R) / (1 + ka·(Rmax−R)/km)."""
     from scipy.integrate import solve_ivp
@@ -210,6 +215,8 @@ def _mt_model(t, schedule, ka, kd, Rmax, km, bulks=None):
     R = 0.0
     t_first = schedule[0][0] if schedule else 0.0
     for a, b, c, k in _segments(schedule):
+        if anchors and a in anchors:
+            R = anchors[a]
         a = max(a, t_first)
         b = min(b, t[-1]) if t.size else b
         if b <= a:
@@ -237,8 +244,8 @@ def _model_spec(model, ymax, ka0, kd0):
         def unpack(x):
             return {"ka": 10 ** x[0], "kd": 10 ** x[1], "Rmax": x[2]}
 
-        def sim(p, t, sch, B):
-            return titration_model(t, sch, p["ka"], p["kd"], p["Rmax"], B)
+        def sim(p, t, sch, B, A=None):
+            return titration_model(t, sch, p["ka"], p["kd"], p["Rmax"], B, anchors=A)
 
         def eq(p, C):
             C = np.asarray(C, float)
@@ -254,9 +261,9 @@ def _model_spec(model, ymax, ka0, kd0):
             return {"ka": ka_nm * 1e9 ** n, "ka_nM": ka_nm, "kd": 10 ** x[1], "Rmax": x[2], "n": n,
                     "K_half": (10 ** x[1] / ka_nm) ** (1 / n) * 1e-9}
 
-        def sim(p, t, sch, B):
+        def sim(p, t, sch, B, A=None):
             return titration_model(t, [(a, b, (c * 1e9) ** p["n"]) for a, b, c in sch], p["ka_nM"], p["kd"],
-                                   p["Rmax"], B)
+                                   p["Rmax"], B, anchors=A)
 
         def eq(p, C):
             Cn = (np.asarray(C, float) * 1e9) ** p["n"]
@@ -269,9 +276,13 @@ def _model_spec(model, ymax, ka0, kd0):
             return {"ka": 10 ** x[0], "kd": 10 ** x[1], "Rmax1": x[2], "ka2": 10 ** x[3], "kd2": 10 ** x[4],
                     "Rmax2": x[5], "Rmax": x[2] + x[5]}
 
-        def sim(p, t, sch, B):
-            return (titration_model(t, sch, p["ka"], p["kd"], p["Rmax1"], B)
-                    + titration_model(t, sch, p["ka2"], p["kd2"], p["Rmax2"]))
+        def sim(p, t, sch, B, A=None):
+            # a measured restart value is shared between the sites in proportion to their Rmax
+            f1 = p["Rmax1"] / p["Rmax"] if p["Rmax"] > 0 else 0.5
+            A1 = {k: v * f1 for k, v in A.items()} if A else None
+            A2 = {k: v * (1 - f1) for k, v in A.items()} if A else None
+            return (titration_model(t, sch, p["ka"], p["kd"], p["Rmax1"], B, anchors=A1)
+                    + titration_model(t, sch, p["ka2"], p["kd2"], p["Rmax2"], anchors=A2))
 
         def eq(p, C):
             C = np.asarray(C, float)
@@ -283,8 +294,8 @@ def _model_spec(model, ymax, ka0, kd0):
         def unpack(x):
             return {"ka": 10 ** x[0], "kd": 10 ** x[1], "Rmax": x[2], "km": 10 ** x[3]}
 
-        def sim(p, t, sch, B):
-            return _mt_model(t, sch, p["ka"], p["kd"], p["Rmax"], p["km"], B)
+        def sim(p, t, sch, B, A=None):
+            return _mt_model(t, sch, p["ka"], p["kd"], p["Rmax"], p["km"], B, anchors=A)
 
         def eq(p, C):
             C = np.asarray(C, float)
@@ -295,13 +306,135 @@ def _model_spec(model, ymax, ka0, kd0):
     raise ValueError(f"Unknown model {model!r}")
 
 
-def fit_titration(t, y, schedule, fit_bulk=True, fit_drift=False, ka0=1e5, kd0=1e-3, model="1:1"):
+def _anchor_values(t, y, schedule, window=10.0):
+    """Measured response at each injection start and end: {time: (value, j)} where j is the
+    injection the averaging window lies in (its bulk jump must be removed), or None."""
+    out = {}
+    for a, b, _ in schedule:
+        for tm in (a, b):
+            m = (t >= tm - window) & (t < tm)
+            if m.sum() < 2:
+                m = (t >= tm) & (t < tm + window / 2)
+            if not m.any():
+                continue
+            mid = float(np.mean(t[m]))
+            j = next((i for i, (ai, bi, _) in enumerate(schedule) if ai <= mid < bi), None)
+            out[tm] = (float(np.median(y[m])), j)
+    return out
+
+
+def _one_phase(tt, yy, L):
+    """Y = Y0 + S·(1 − exp(−K·t)) on one injection (GraphPad 'one-phase association')."""
+    span = float(np.nanmax(yy) - np.nanmin(yy)) or 1e-9
+    best = None
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        for K0 in (0.3 / L, 1 / L, 3 / L, 10 / L):
+            S0 = float(yy[-1] - yy[0]) / max(1 - np.exp(-K0 * L), 1e-3)
+            x0 = [float(yy[0]), np.clip(S0, -40 * span, 40 * span), np.log10(K0)]
+            try:
+                sol = least_squares(lambda x: x[0] + x[1] * (1 - np.exp(-10 ** x[2] * tt)) - yy, x0,
+                                    bounds=([-np.inf, -50 * span, np.log10(0.01 / L)], [np.inf, 50 * span, 0.0]))
+            except Exception:  # noqa: BLE001
+                continue
+            if best is None or sol.cost < best.cost:
+                best = sol
+    if best is None:
+        raise RuntimeError("One-phase association fit did not converge")
+    Y0, S, lk = best.x
+    K = 10 ** lk
+    se = [np.nan] * 3
+    try:
+        dof = max(1, tt.size - 3)
+        cov = np.linalg.pinv(best.jac.T @ best.jac) * float(best.fun @ best.fun) / dof
+        se = list(np.sqrt(np.clip(np.diag(cov), 0, None)))
+    except Exception:  # noqa: BLE001
+        pass
+    return {"Y0": float(Y0), "span": float(S), "plateau": float(Y0 + S), "kobs": float(K),
+            "kobs_se": float(K * np.log(10) * se[2]), "plateau_se": float(np.hypot(se[0], se[1])),
+            "half_time": float(np.log(2) / K), "rms": float(np.sqrt(np.mean(best.fun ** 2))),
+            "at_limit": bool(abs(lk - np.log10(0.01 / L)) < 0.02 or abs(lk) < 0.02
+                             or abs(abs(S) - 50 * span) < 1e-6 * span)}
+
+
+def fit_titration_opa(t, y, schedule):
+    """Each injection fitted on its own with a one-phase association (like GraphPad Prism),
+    then kobs = ka·C + kd by a weighted straight line through kobs vs C, and the plateaus
+    vs C by a Langmuir isotherm."""
+    segs, fit = [], np.full_like(t, np.nan)
+    for k, (a, b, c) in enumerate(schedule):
+        m = (t >= a) & (t <= b)
+        if m.sum() < 6:
+            continue
+        r = _one_phase(t[m] - a, y[m], b - a)
+        r.update(k=k, conc=c, length=b - a)
+        fit[m] = r["Y0"] + r["span"] * (1 - np.exp(-r["kobs"] * (t[m] - a)))
+        segs.append(r)
+    if not segs:
+        raise ValueError("No injection has enough points inside the fit window")
+    C = np.array([s_["conc"] for s_ in segs])
+    K = np.array([s_["kobs"] for s_ in segs])
+    Kse = np.array([s_["kobs_se"] for s_ in segs])
+    warn = []
+    ka = kd = np.nan
+    errs = {}
+    if np.unique(C).size >= 2:
+        w = 1 / Kse if np.all(np.isfinite(Kse) & (Kse > 0)) else None
+        try:
+            if C.size >= 4:
+                coef, cov = np.polyfit(C, K, 1, w=w, cov=True)
+                errs["ka"], errs["kd"] = float(np.sqrt(cov[0, 0])), float(np.sqrt(cov[1, 1]))
+            else:
+                coef = np.polyfit(C, K, 1, w=w)
+            ka, kd = float(coef[0]), float(coef[1])
+        except Exception:  # noqa: BLE001
+            pass
+    KD = kd / ka if (ka > 0 and kd > 0) else np.nan
+    if np.isfinite(ka) and ka <= 0:
+        warn.append("kobs does not rise with concentration, so ka and kd cannot be read from the kobs plot.")
+    elif np.isfinite(kd) and kd <= 0:
+        warn.append(f"The kobs line crosses zero at C = 0 (kd = {kd:.3g} 1/s ≤ 0): kd is too small to measure "
+                    "from these injections, so the kinetic KD is not determined.")
+    if "ka" in errs and "kd" in errs and np.isfinite(KD):
+        errs["KD"] = float(KD * np.hypot(errs["ka"] / ka, errs["kd"] / kd))
+    if any(s_["at_limit"] for s_ in segs):
+        warn.append("Injection(s) " + ", ".join(str(s_["k"] + 1) for s_ in segs if s_["at_limit"]) +
+                    ": kobs ran to a limit (the curve is almost straight or almost a step), so its plateau "
+                    "is not determined and it is left out of the isotherm.")
+    good = np.array([not s_["at_limit"] for s_ in segs])
+    P = np.array([s_["plateau"] for s_ in segs])
+    try:
+        KDss, Rmax, _, st = steady_state_affinity(C[good], P[good], full=True)
+    except Exception:  # noqa: BLE001
+        KDss, Rmax, st = np.nan, np.nan, {}
+    resid = y - fit
+    ok = np.isfinite(resid)
+    KDc = KD if np.isfinite(KD) else KDss
+    return {"model": "opa", "model_label": TITRATION_MODELS["opa"], "ka": ka, "kd": kd, "KD": KD,
+            "Rmax": float(Rmax), "KD_ss": float(KDss), "KD_ss_se": float(st.get("KD_se", np.nan)),
+            "params": {"ka": ka, "kd": kd, "Rmax": float(Rmax)}, "bulk": [], "drift": 0.0,
+            "chi2": float(resid[ok] @ resid[ok]) / max(1, ok.sum() - 3 * len(segs)), "errors": errs,
+            "t": t, "y": y, "fit": fit, "rms": float(np.sqrt(np.mean(resid[ok] ** 2))),
+            # injections whose plateau is not determined are left out of the isotherm (NaN)
+            "inj_E": [np.nan if s_["at_limit"] else float(np.exp(-s_["kobs"] * s_["length"])) for s_ in segs]
+            if len(segs) == len(schedule) else [],
+            "inj_Req": [np.nan if s_["at_limit"] else s_["plateau"] for s_ in segs] if len(segs) == len(schedule) else [],
+            "eq": (lambda Cx, R=Rmax, K_=KDc: R * np.asarray(Cx, float) / (np.asarray(Cx, float) + K_)),
+            "segments": segs, "warnings": warn, "at_limit": []}
+
+
+def fit_titration(t, y, schedule, fit_bulk=True, fit_drift=False, ka0=1e5, kd0=1e-3, model="1:1",
+                  anchor=True):
     """Fit a kinetic titration with the chosen binding model (see TITRATION_MODELS), plus an
     optional bulk jump per injection and linear drift.
 
     t (s) and y should be baseline-corrected so the response before the first injection is ~0.
     Returns ka, kd, KD (for 'hill': K½, the concentration of half saturation), Rmax and the
-    model's own parameters, with standard errors."""
+    model's own parameters, with standard errors.
+
+    anchor=True restarts the model at the measured response at every injection start and end,
+    so each segment's fit starts where the data are (the fit then follows the shape of every
+    injection, like fitting each one separately but with shared ka, kd and Rmax)."""
     t = np.asarray(t, float)
     y = np.asarray(y, float)
     ok = np.isfinite(t) & np.isfinite(y)
@@ -310,7 +443,10 @@ def fit_titration(t, y, schedule, fit_bulk=True, fit_drift=False, ka0=1e5, kd0=1
         raise ValueError("No injections defined")
     if not any(c > 0 for _, _, c in schedule):
         raise ValueError("At least one injection needs a concentration > 0")
+    if model == "opa":
+        return fit_titration_opa(t, y, schedule)
     n = len(schedule)
+    raw_anc = _anchor_values(t, y, schedule) if anchor else {}
     ymax = float(np.nanmax(np.abs(y))) or 1.0
     starts, lo0, hi0, unpack, sim, eq = _model_spec(model, ymax, ka0, kd0)
     hi0 = [10 * ymax if not np.isfinite(h) else h for h in hi0]     # keep Rmax physical
@@ -325,9 +461,15 @@ def fit_titration(t, y, schedule, fit_bulk=True, fit_drift=False, ka0=1e5, kd0=1
         d = x[npar + (n if fit_bulk else 0)] if fit_drift else 0.0
         return p, B, d
 
+    def anchors(B, d):
+        if not raw_anc:
+            return None
+        return {tm: v - (B[j] if (B is not None and j is not None) else 0.0) - d * (tm - t[0])
+                for tm, (v, j) in raw_anc.items()}
+
     def full(x, tt):
         p, B, d = split(x)
-        return sim(p, tt, schedule, B) + d * (tt - t[0])
+        return sim(p, tt, schedule, B, anchors(B, d)) + d * (tt - t[0])
 
     lo = list(lo0) + ([-np.inf] * n if fit_bulk else []) + ([-np.inf] if fit_drift else [])
     hi = list(hi0) + ([np.inf] * n if fit_bulk else []) + ([np.inf] if fit_drift else [])
@@ -391,7 +533,7 @@ def fit_titration(t, y, schedule, fit_bulk=True, fit_drift=False, ka0=1e5, kd0=1
            "bulk": [float(b) for b in B] if B is not None else [], "drift": float(d),
            "chi2": chi2, "errors": errs, "t": t, "y": y, "fit": fit,
            "rms": float(np.sqrt(np.mean(resid ** 2))), "inj_E": inj_E, "inj_Req": inj_Req,
-           "eq": (lambda C, p=p: eq(p, C))}
+           "eq": (lambda C, p=p: eq(p, C)), "anchored": bool(raw_anc), "warnings": []}
     # parameters stuck on a bound are not determined by the data
     out["at_limit"] = [nm for nm, i, edge in (("kd", 1, lo0[1]), ("ka", 0, lo0[0]), ("ka", 0, hi0[0]))
                        if abs(sol.x[i] - edge) < 0.02]       # within 5 % of the bound

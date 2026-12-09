@@ -25,6 +25,7 @@ MODEL_EXTRAS = {
     "mt": [("km", "km (resp./(M·s))", 1.0)],
     "hill": [("n", "Hill n", 1.0)],
     "het": [("KD2", "KD site 2 (nM)", 1e9), ("Rmax1", "Rmax site 1", 1.0), ("Rmax2", "Rmax site 2", 1.0)],
+    "opa": [("KD_ss", "KD from plateaus (nM)", 1e9)],
 }
 
 
@@ -162,7 +163,18 @@ class KineticsTab(QtWidgets.QWidget):
             "1:1 + mass transport: binding limited by transport of analyte to the surface (adds km).\n"
             "Cooperative (Hill): rate ∝ Cⁿ, for responses that rise faster than the concentration "
             "(oligomers, avidity, cooperativity). Reports K½ and n.\n"
-            "Heterogeneous ligand: two independent 1:1 sites with their own ka, kd and Rmax.")
+            "Heterogeneous ligand: two independent 1:1 sites with their own ka, kd and Rmax.\n"
+            "One-phase association, each injection: every injection fitted on its own with "
+            "Y = Y0 + (Plateau − Y0)(1 − e^(−kobs·t)), as in GraphPad Prism. ka and kd come from a straight "
+            "line through kobs vs C, and KD also from a Langmuir fit to the plateaus.")
+        self.kt_anchor = QtWidgets.QCheckBox("Start each injection at the measured response")
+        self.kt_anchor.setChecked(True)
+        self.kt_anchor.setToolTip("The model restarts from the measured response at every injection start and end, "
+                                  "so each injection's fit starts where its data start. Untick for one continuous "
+                                  "model curve through the whole titration.")
+        self.kt_model.currentIndexChanged.connect(
+            lambda *_: [w.setEnabled(self.kt_model.currentData() != "opa")
+                        for w in (self.kt_anchor, self.kt_bulk, self.kt_drift)])
         self.kt_bulk = QtWidgets.QCheckBox("Fit bulk (RI) jump per injection")
         self.kt_bulk.setChecked(True)
         self.kt_drift = QtWidgets.QCheckBox("Fit linear baseline drift")
@@ -178,6 +190,7 @@ class KineticsTab(QtWidgets.QWidget):
         self.s_ktopts = Section("Fit options", "kt_opts")
         fo = self.s_ktopts.form()
         fo.addRow("Model", self.kt_model)
+        fo.addRow(self.kt_anchor)
         fo.addRow(self.kt_bulk)
         fo.addRow(self.kt_drift)
         fo.addRow("Initial ka (1/Ms)", self.kt_ka)
@@ -552,9 +565,9 @@ class KineticsTab(QtWidgets.QWidget):
                                        name=f"inj {k + 1}: {fmt_molar(c)}")
             if res is not None and ch in res["per"]:
                 r = res["per"][ch]
-                self.plot.plot(r["t"] / 60, r["fit"], pen=pg.mkPen(T("plot_fg"), width=1.6, style=QtCore.Qt.DashLine),
+                self.plot.plot(r["t"] / 60, r["fit"], connect="finite", pen=pg.mkPen(T("plot_fg"), width=1.6, style=QtCore.Qt.DashLine),
                                name=f"{TITRATION_MODELS[r['model']]} fit" if ch == chans[0] else None)
-                self.plot_res.plot(r["t"] / 60, r["y"] - r["fit"],
+                self.plot_res.plot(r["t"] / 60, r["y"] - r["fit"], connect="finite",
                                    pen=pg.mkPen(ch_color(ch) if multi else T("plot_fg"), width=1))
         if res is not None:
             self.plot_res.addItem(pg.InfiniteLine(0, angle=0, pen=pg.mkPen(T("axis"))))
@@ -727,7 +740,8 @@ class KineticsTab(QtWidgets.QWidget):
                     per[ch] = fit_titration(t, y, sch, fit_bulk=self.kt_bulk.isChecked(),
                                             fit_drift=self.kt_drift.isChecked(),
                                             ka0=self.kt_ka.value(), kd0=self.kt_kd.value(),
-                                            model=self.kt_model.currentData() or "1:1")
+                                            model=self.kt_model.currentData() or "1:1",
+                                            anchor=self.kt_anchor.isChecked())
                 except Exception as e:  # noqa: BLE001
                     failed.append(f"{self.s.labels[ch]}: {e}")
                 QtWidgets.QApplication.processEvents()
@@ -798,6 +812,22 @@ class KineticsTab(QtWidgets.QWidget):
             for k, lab_, f in extras:
                 lines.append(f"{lab_} = {mean[k] * f:.4g} ± {sd[k] * f:.2g} ({sem[k] * f:.2g})")
             lines.append(f"t½ (dissociation, from mean kd) = {np.log(2) / mean['kd']:.4g} s")
+        if model == "opa":
+            lines.append("")
+            lines.append("Each injection on its own: Y = Y0 + (Plateau − Y0)(1 − exp(−kobs·t)), t from injection start")
+            lines.append(f"{'channel':<8} {'#':>2} {'conc':>9} {'kobs (1/s)':>11} {'± SE':>9} {'t½ (s)':>8} "
+                         f"{'Y0':>9} {'Plateau':>9} {'Span':>9} {'RMS':>8}")
+            for ch, r in per.items():
+                for sg in r["segments"]:
+                    lines.append(f"{self.s.labels[ch].split(' ')[0]:<8} {sg['k'] + 1:>2} {fmt_molar(sg['conc']):>9} "
+                                 f"{sg['kobs']:>11.4g} {sg['kobs_se']:>9.2g} {sg['half_time']:>8.4g} "
+                                 f"{sg['Y0']:>9.4g} {sg['plateau']:>9.4g} {sg['span']:>9.4g} {sg['rms']:>8.3g}")
+            lines.append("ka and kd: weighted straight line kobs = ka·C + kd. KD from plateaus: Langmuir fit "
+                         "Plateau = Rmax·C/(KD + C); Rmax is from that fit.")
+        elif not all(r.get("anchored") for r in per.values()):
+            lines.append("The model runs continuously through the titration (not restarted at each injection).")
+        for w_ in dict.fromkeys(w_ for r in per.values() for w_ in r.get("warnings", [])):
+            lines.append("Warning: " + w_)
         stuck = sorted({p_ for r in per.values() for p_ in r.get("at_limit", [])})
         if "kd" in stuck:
             lines.append(f"Warning: kd ran to its lower limit (1e-7 1/s) on at least one channel. There is too little "
@@ -874,6 +904,16 @@ class KineticsTab(QtWidgets.QWidget):
                         ["Channel", "ka (1/(Mⁿ·s))" if model == "hill" else "ka (1/(M·s))", "ka SE", "kd (1/s)",
                          "kd SE", f"{K} (nM)", f"{K} SE (nM)", f"Rmax ({unit})", "Rmax SE",
                          f"RMS residual ({unit})", "t½ dissociation (min)"] + [lab_ for _, lab_, _ in extras], rows))
+        if res is not None and res.get("model") == "opa":
+            rows = []
+            for ch, r in res["per"].items():
+                for sg in r["segments"]:
+                    rows.append([lab(ch), sg["k"] + 1, num(sg["conc"] * 1e9), num(sg["kobs"]), num(sg["kobs_se"]),
+                                 num(sg["half_time"]), num(sg["Y0"]), num(sg["plateau"]), num(sg["plateau_se"]),
+                                 num(sg["span"]), num(sg["rms"])])
+            out.append(("One-phase association per injection: Y = Y0 + (Plateau − Y0)(1 − exp(−kobs·t))",
+                        ["Channel", "#", "Concentration (nM)", "kobs (1/s)", "kobs SE", "t½ (s)", f"Y0 ({unit})",
+                         f"Plateau ({unit})", "Plateau SE", f"Span ({unit})", f"RMS ({unit})"], rows))
         if iso and iso["rows"]:
             e = "SD" if iso["n_ch"] > 1 else "SE"
             rows = []
@@ -955,7 +995,7 @@ class KineticsTab(QtWidgets.QWidget):
                 ff = fit[m].copy() if (fit is not None and include_fit) else None
                 y0 = float(np.mean(yy[:3])) if zero else 0.0
                 if ff is not None and zero:
-                    ff = ff - float(ff[0])
+                    ff = ff - y0
                 out.append(dict(name=f"{lab} {k + 1} {fmt_molar(c)}", ch=ch, channel=lab, k=k + 1, conc=c,
                                 t=tt, y=yy - y0, fit=ff, t_inj_start=0.0, t_inj_end=b - a, unit=unit,
                                 start_min=a / 60))
