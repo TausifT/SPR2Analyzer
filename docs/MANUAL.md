@@ -201,14 +201,22 @@ Choose the **Method** first.
    * **Dilution series…** fills the concentrations from a top concentration and a dilution factor.
    * **Add / Remove** edit the list by hand.
    * Each injection is shaded in its own colour, with its number and concentration at the top of the graph.
-4. Optionally tick **Fit bulk (RI) jump per injection** and **Fit linear baseline drift**.
-5. Click **Fit kinetic titration**.
-   * **One channel:** Results shows ka, kd, KD = kd/ka, Rmax, RMS and χ², with standard errors.
+4. Choose the **Model**:
+   * **1:1 Langmuir:** A + B ⇌ AB. The binding rate grows in proportion to the concentration.
+   * **1:1 + mass transport:** binding is slowed by transport of analyte to the surface. Adds km.
+   * **Cooperative (Hill):** the rate grows as Cⁿ. Use it when the response rises faster than the concentration (oligomers, avidity, cooperativity). Reports n and K½ instead of KD.
+   * **Heterogeneous ligand (2 sites):** two independent 1:1 sites, each with its own ka, kd and Rmax. Site 1 is the tighter one.
+
+   If the 1:1 fit draws near-straight segments through curved data, try the other models and compare the RMS residual.
+5. Optionally tick **Fit bulk (RI) jump per injection** and **Fit linear baseline drift**.
+6. Click **Fit kinetic titration**.
+   * **One channel:** Results shows ka, kd, KD = kd/ka (K½ for Hill), Rmax, the model's own parameters, RMS and χ², with standard errors.
    * **Several channels:** Results shows a row per channel, then mean ± SD, with the SEM in brackets.
+   * A warning appears if kd runs to its lower limit. That means the data hold too little dissociation to measure kd, and KD is only an upper limit.
 
 **Isotherm.** The lower graph plots the response against concentration (log axis), one point per injection:
 * Open squares are the response averaged over the last **Isotherm report window** seconds of each injection.
-* Filled circles are **Req**, the equilibrium response extrapolated with kobs = ka·C + kd from the fit.
+* Filled circles are **Req**, the equilibrium response extrapolated with the fitted model (kobs = ka·C + kd for 1:1).
 * Both get a Langmuir fit, Req = Rmax·C/(KD + C). The dashed curve is the isotherm predicted by the kinetic fit.
 * If a fit shows no saturation (KD more than 10× the top concentration), it is reported as *not determined*.
 
@@ -224,6 +232,11 @@ If the injections stay far from equilibrium, the kinetic KD is the better estima
   * **Isotherm:** the per-injection table and the KD from each method.
   * **Sensorgram:** time, response, fit and residual per channel.
 * or two CSV files, one with the report tables and one with the sensorgram.
+
+**Export individual curves…** cuts the titration into one curve per injection and ticked channel. Each curve runs from its injection start to the next injection; the last one includes the dissociation. Time is in seconds from the injection start.
+* **Format:** Excel (a Curves sheet and a Curve list sheet), CSV, TraceDrawer text or Scrubber2 text.
+* **Start each curve at zero** subtracts each curve's response at its injection start, so the curves overlay.
+* **Include the fitted curves** adds the model fit next to each curve (Excel and CSV only).
 
 ## 9. Layer Solver
 
@@ -301,6 +314,7 @@ Click **Apply & recompute** to recalculate all parameters with the new settings.
 | Step tables, layer models | `.json` |
 | Saved analyses | `.spra` (JSON, next to the `.spr2`) |
 | Kinetic titration | Excel `.xlsx` (Summary, Isotherm, Sensorgram) or two CSV files |
+| Titration, one curve per injection | Excel `.xlsx`, CSV, TraceDrawer text, Scrubber2 text |
 | Graphs | PNG, JPEG, SVG |
 
 **Cache and settings**

@@ -1,4 +1,5 @@
-"""Kinetic and affinity fitting of injection curves (TraceDrawer-style 1:1 Langmuir)."""
+"""Kinetic and affinity fitting of injection curves (TraceDrawer-style 1:1 Langmuir, and for kinetic
+titrations also mass transport, cooperative (Hill) and heterogeneous-ligand models)."""
 from __future__ import annotations
 
 import warnings
@@ -181,10 +182,126 @@ def titration_model(t, schedule, ka, kd, Rmax, bulks=None, R0=0.0):
     return out
 
 
-def fit_titration(t, y, schedule, fit_bulk=True, fit_drift=False, ka0=1e5, kd0=1e-3):
-    """Fit ka, kd, Rmax (+ a bulk jump per injection, + optional linear drift).
+TITRATION_MODELS = {
+    "1:1": "1:1 Langmuir",
+    "mt": "1:1 + mass transport",
+    "hill": "Cooperative (Hill)",
+    "het": "Heterogeneous ligand (2 sites)",
+}
 
-    t (s) and y should be baseline-corrected so the response before the first injection is ~0."""
+
+def _segments(schedule):
+    """[(start, end, conc, k)] for buffer gaps (k=None) and injections, in time order."""
+    out, last = [], -np.inf
+    for k, (a, b, c) in enumerate(schedule):
+        out.append((last, a, 0.0, None))
+        out.append((a, b, c, k))
+        last = b
+    out.append((last, np.inf, 0.0, None))
+    return out
+
+
+def _mt_model(t, schedule, ka, kd, Rmax, km, bulks=None):
+    """1:1 binding limited by transport to the surface (two-compartment model):
+    dR/dt = (ka·C·(Rmax−R) − kd·R) / (1 + ka·(Rmax−R)/km)."""
+    from scipy.integrate import solve_ivp
+    t = np.asarray(t, float)
+    out = np.zeros_like(t)
+    R = 0.0
+    t_first = schedule[0][0] if schedule else 0.0
+    for a, b, c, k in _segments(schedule):
+        a = max(a, t_first)
+        b = min(b, t[-1]) if t.size else b
+        if b <= a:
+            continue
+        m = (t >= a) & (t < b)
+
+        def rhs(_, r, c=c):
+            free = max(Rmax - r[0], 0.0)
+            return [(ka * c * free - kd * r[0]) / (1.0 + ka * free / km)]
+        te = t[m]
+        sol = solve_ivp(rhs, (a, b), [R], t_eval=np.r_[te, b] if te.size else [b], method="LSODA",
+                        rtol=1e-6, atol=1e-9 * max(abs(Rmax), 1e-9))
+        if te.size:
+            out[m] = sol.y[0][:-1] + (bulks[k] if (k is not None and bulks is not None) else 0.0)
+        R = float(sol.y[0][-1])
+    if t.size:
+        last = t >= t[-1]
+        out[last] = R if not (t[-1] < t_first) else 0.0
+    return out
+
+
+def _model_spec(model, ymax, ka0, kd0):
+    """names, start points, bounds, unpack(x)->params, simulate(params, t, sch, bulks), eq(params, C)."""
+    if model == "1:1":
+        def unpack(x):
+            return {"ka": 10 ** x[0], "kd": 10 ** x[1], "Rmax": x[2]}
+
+        def sim(p, t, sch, B):
+            return titration_model(t, sch, p["ka"], p["kd"], p["Rmax"], B)
+
+        def eq(p, C):
+            C = np.asarray(C, float)
+            return p["Rmax"] * C / (C + p["kd"] / p["ka"])
+        starts = [[np.log10(a), np.log10(d), 1.5 * ymax] for a in (ka0, 1e3, 1e4, 1e5, 1e6, 1e7)
+                  for d in (kd0, 1e-4, 1e-3, 1e-2)]
+        return starts, [0, -7, 0], [10, 1, np.inf], unpack, sim, eq
+    if model == "hill":
+        # rate = ka·C^n·(Rmax−R) − kd·R, with C in nM inside the fit to keep ka in a sane range
+        def unpack(x):
+            n = x[3]
+            ka_nm = 10 ** x[0]
+            return {"ka": ka_nm * 1e9 ** n, "ka_nM": ka_nm, "kd": 10 ** x[1], "Rmax": x[2], "n": n,
+                    "K_half": (10 ** x[1] / ka_nm) ** (1 / n) * 1e-9}
+
+        def sim(p, t, sch, B):
+            return titration_model(t, [(a, b, (c * 1e9) ** p["n"]) for a, b, c in sch], p["ka_nM"], p["kd"],
+                                   p["Rmax"], B)
+
+        def eq(p, C):
+            Cn = (np.asarray(C, float) * 1e9) ** p["n"]
+            return p["Rmax"] * Cn / (Cn + p["kd"] / p["ka_nM"])
+        starts = [[np.log10(a), np.log10(d), 1.5 * ymax, n] for a in (1e-6, 1e-4, 1e-2) for d in (1e-4, 1e-3, 1e-2)
+                  for n in (1.0, 1.5, 2.5)]
+        return starts, [-14, -7, 0, 0.3], [6, 1, np.inf, 6], unpack, sim, eq
+    if model == "het":
+        def unpack(x):
+            return {"ka": 10 ** x[0], "kd": 10 ** x[1], "Rmax1": x[2], "ka2": 10 ** x[3], "kd2": 10 ** x[4],
+                    "Rmax2": x[5], "Rmax": x[2] + x[5]}
+
+        def sim(p, t, sch, B):
+            return (titration_model(t, sch, p["ka"], p["kd"], p["Rmax1"], B)
+                    + titration_model(t, sch, p["ka2"], p["kd2"], p["Rmax2"]))
+
+        def eq(p, C):
+            C = np.asarray(C, float)
+            return (p["Rmax1"] * C / (C + p["kd"] / p["ka"]) + p["Rmax2"] * C / (C + p["kd2"] / p["ka2"]))
+        starts = [[np.log10(a), np.log10(d), 0.8 * ymax, np.log10(a2), np.log10(d2), 0.4 * ymax]
+                  for a, d in ((ka0, kd0), (1e4, 1e-4)) for a2, d2 in ((1e6, 1e-2), (1e5, 1e-3), (1e3, 1e-5))]
+        return starts, [0, -7, 0, 0, -7, 0], [10, 1, np.inf, 10, 1, np.inf], unpack, sim, eq
+    if model == "mt":
+        def unpack(x):
+            return {"ka": 10 ** x[0], "kd": 10 ** x[1], "Rmax": x[2], "km": 10 ** x[3]}
+
+        def sim(p, t, sch, B):
+            return _mt_model(t, sch, p["ka"], p["kd"], p["Rmax"], p["km"], B)
+
+        def eq(p, C):
+            C = np.asarray(C, float)
+            return p["Rmax"] * C / (C + p["kd"] / p["ka"])
+        starts = [[np.log10(a), np.log10(d), 1.2 * ymax, lk] for a in (1e4, 1e5, 1e6) for d in (1e-4, 1e-3)
+                  for lk in (-1, 1, 3)]
+        return starts, [0, -7, 0, -4], [10, 1, np.inf, 9], unpack, sim, eq
+    raise ValueError(f"Unknown model {model!r}")
+
+
+def fit_titration(t, y, schedule, fit_bulk=True, fit_drift=False, ka0=1e5, kd0=1e-3, model="1:1"):
+    """Fit a kinetic titration with the chosen binding model (see TITRATION_MODELS), plus an
+    optional bulk jump per injection and linear drift.
+
+    t (s) and y should be baseline-corrected so the response before the first injection is ~0.
+    Returns ka, kd, KD (for 'hill': K½, the concentration of half saturation), Rmax and the
+    model's own parameters, with standard errors."""
     t = np.asarray(t, float)
     y = np.asarray(y, float)
     ok = np.isfinite(t) & np.isfinite(y)
@@ -195,45 +312,102 @@ def fit_titration(t, y, schedule, fit_bulk=True, fit_drift=False, ka0=1e5, kd0=1
         raise ValueError("At least one injection needs a concentration > 0")
     n = len(schedule)
     ymax = float(np.nanmax(np.abs(y))) or 1.0
+    starts, lo0, hi0, unpack, sim, eq = _model_spec(model, ymax, ka0, kd0)
+    hi0 = [10 * ymax if not np.isfinite(h) else h for h in hi0]     # keep Rmax physical
+    npar = len(lo0)
+    # the ODE model is slow: fit it on at most ~1500 points
+    step = max(1, t.size // 1500) if model == "mt" else 1
+    tf, yf = t[::step], y[::step]
 
-    def unpack(x):
-        ka, kd, Rm = 10 ** x[0], 10 ** x[1], x[2]
-        i = 3
-        B = x[i:i + n] if fit_bulk else None
-        i += n if fit_bulk else 0
-        d = x[i] if fit_drift else 0.0
-        return ka, kd, Rm, B, d
+    def split(x):
+        p = unpack(x)
+        B = x[npar:npar + n] if fit_bulk else None
+        d = x[npar + (n if fit_bulk else 0)] if fit_drift else 0.0
+        return p, B, d
 
-    def model(x, tt):
-        ka, kd, Rm, B, d = unpack(x)
-        return titration_model(tt, schedule, ka, kd, Rm, B) + d * (tt - t[0])
+    def full(x, tt):
+        p, B, d = split(x)
+        return sim(p, tt, schedule, B) + d * (tt - t[0])
 
-    lo = [0, -7, 0] + ([-np.inf] * n if fit_bulk else []) + ([-np.inf] if fit_drift else [])
-    hi = [10, 1, np.inf] + ([np.inf] * n if fit_bulk else []) + ([np.inf] if fit_drift else [])
+    lo = list(lo0) + ([-np.inf] * n if fit_bulk else []) + ([-np.inf] if fit_drift else [])
+    hi = list(hi0) + ([np.inf] * n if fit_bulk else []) + ([np.inf] if fit_drift else [])
     best = None
-    for kaa in (ka0, 1e3, 1e4, 1e5, 1e6, 1e7):
-        for kdd in (kd0, 1e-4, 1e-3, 1e-2):
-            x0 = [np.log10(kaa), np.log10(kdd), 1.5 * ymax] + ([0.0] * n if fit_bulk else []) + ([0.0] if fit_drift else [])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        for s0 in starts:
+            x0 = list(np.clip(s0, np.array(lo0) + 1e-9, np.array(hi0) - 1e-9)) + \
+                ([0.0] * n if fit_bulk else []) + ([0.0] if fit_drift else [])
             try:
-                sol = least_squares(lambda x: model(x, t) - y, x0, bounds=(lo, hi), max_nfev=3000)
-            except Exception:
+                sol = least_squares(lambda x: full(x, tf) - yf, x0, bounds=(lo, hi),
+                                    max_nfev=600 if model == "mt" else 3000)
+            except Exception:  # noqa: BLE001
                 continue
             if best is None or sol.cost < best.cost:
                 best = sol
+    if best is None:
+        raise RuntimeError("The fit did not converge")
     sol = best
-    ka, kd, Rm, B, d = unpack(sol.x)
-    chi2 = float(sol.fun @ sol.fun) / max(1, sol.fun.size - sol.x.size)
+    p, B, d = split(sol.x)
+    fit = full(sol.x, t)
+    resid = y - fit
+    chi2 = float(resid @ resid) / max(1, resid.size - sol.x.size)
     errs = {}
     try:
-        cov = np.linalg.pinv(sol.jac.T @ sol.jac) * chi2
+        cov = np.linalg.pinv(sol.jac.T @ sol.jac) * float(sol.fun @ sol.fun) / max(1, sol.fun.size - sol.x.size)
         se = np.sqrt(np.clip(np.diag(cov), 0, None))
-        errs = {"ka": ka * np.log(10) * se[0], "kd": kd * np.log(10) * se[1], "Rmax": se[2]}
-    except Exception:
+        logp = {"1:1": ("ka", "kd", None), "hill": ("ka", "kd", None, None), "mt": ("ka", "kd", None, "km"),
+                "het": ("ka", "kd", None, "ka2", "kd2", None)}[model]
+        linp = {"1:1": (None, None, "Rmax"), "hill": (None, None, "Rmax", "n"), "mt": (None, None, "Rmax", None),
+                "het": (None, None, "Rmax1", None, None, "Rmax2")}[model]
+        for i in range(npar):
+            if logp[i]:
+                errs[logp[i]] = p[logp[i]] * np.log(10) * se[i]
+            if linp[i]:
+                errs[linp[i]] = se[i]
+        if model == "hill":
+            # K½ = (kd/ka_nM)^(1/n) nM: propagate through log10 ka, log10 kd and n
+            g = np.zeros(sol.x.size)
+            lk = np.log(p["K_half"] * 1e9)
+            g[0], g[1], g[3] = -np.log(10) / p["n"], np.log(10) / p["n"], -lk / p["n"]
+            errs["KD"] = float(p["K_half"] * np.sqrt(max(g @ cov @ g, 0.0)))
+        if model == "het":
+            errs["Rmax"] = float(np.hypot(se[2], se[5]))
+        if model != "hill":
+            # KD = kd/ka: log10 KD = x[1] - x[0]
+            v = cov[1, 1] + cov[0, 0] - 2 * cov[0, 1]
+            errs["KD"] = float(p["kd"] / p["ka"] * np.log(10) * np.sqrt(max(v, 0.0)))
+    except Exception:  # noqa: BLE001
         pass
-    return {"ka": ka, "kd": kd, "KD": kd / ka, "Rmax": float(Rm),
-            "bulk": [float(b) for b in B] if B is not None else [], "drift": float(d),
-            "chi2": chi2, "errors": errs, "t": t, "y": y, "fit": model(sol.x, t),
-            "rms": float(np.sqrt(np.mean(sol.fun ** 2)))}
+    KD = p["K_half"] if model == "hill" else p["kd"] / p["ka"]
+    # how far each injection got towards its own equilibrium, from the model without bulk/drift
+    inj_E, inj_Req = [], []
+    for a, b, c in schedule:
+        r0, r1 = sim(p, np.array([a - 1e-6, b - 1e-6]), schedule, None)
+        req = float(eq(p, c))
+        inj_Req.append(req)
+        inj_E.append(float((req - r1) / (req - r0)) if abs(req - r0) > 1e-12 * max(1.0, abs(req)) else np.nan)
+    out = {"model": model, "model_label": TITRATION_MODELS[model], "ka": p["ka"], "kd": p["kd"], "KD": KD,
+           "Rmax": float(p["Rmax"]), "params": {k: float(v) for k, v in p.items()},
+           "bulk": [float(b) for b in B] if B is not None else [], "drift": float(d),
+           "chi2": chi2, "errors": errs, "t": t, "y": y, "fit": fit,
+           "rms": float(np.sqrt(np.mean(resid ** 2))), "inj_E": inj_E, "inj_Req": inj_Req,
+           "eq": (lambda C, p=p: eq(p, C))}
+    # parameters stuck on a bound are not determined by the data
+    out["at_limit"] = [nm for nm, i, edge in (("kd", 1, lo0[1]), ("ka", 0, lo0[0]), ("ka", 0, hi0[0]))
+                       if abs(sol.x[i] - edge) < 0.02]       # within 5 % of the bound
+    for k in ("n", "km", "ka2", "kd2", "Rmax1", "Rmax2"):
+        if k in p:
+            out[k] = float(p[k])
+    if model == "het":
+        out["KD2"] = p["kd2"] / p["ka2"]
+        if out["KD2"] < out["KD"]:          # site 1 is always the tighter-binding site
+            for a_, b_ in (("ka", "ka2"), ("kd", "kd2"), ("KD", "KD2"), ("Rmax1", "Rmax2")):
+                out[a_], out[b_] = out[b_], out[a_]
+                if a_ in errs or b_ in errs:
+                    errs[a_], errs[b_] = errs.get(b_, np.nan), errs.get(a_, np.nan)
+            errs.pop("KD", None)
+            out["params"].update({k: out[k] for k in ("ka", "kd", "ka2", "kd2", "Rmax1", "Rmax2")})
+    return out
 
 
 def titration_isotherm(t, y, schedule, report_s=10.0, result=None):
@@ -242,8 +416,8 @@ def titration_isotherm(t, y, schedule, report_s=10.0, result=None):
     observed : mean response in the last `report_s` seconds of the injection (minus the fitted
                bulk jump of that injection when a fit result is given)
     start    : mean response in the `report_s` seconds before the injection started
-    frac     : fraction of the way to equilibrium reached at the end of the injection,
-               1 - exp(-(ka*C + kd)*length), from the kinetic fit
+    frac     : fraction of the way to equilibrium reached at the end of the injection, from the
+               fitted model (1 - exp(-(ka*C + kd)*length) for 1:1)
     Req      : equilibrium response extrapolated from start → observed with the fitted
                kobs:  Req = (R_end - R_start*E) / (1 - E),  E = exp(-kobs*length).
                Its error grows as 1/frac, so short injections give uncertain Req."""
@@ -269,14 +443,20 @@ def titration_isotherm(t, y, schedule, report_s=10.0, result=None):
                     if j != k and aj <= mid < bj:
                         r_start -= result["bulk"][j]
                         row["start"] = r_start
-            kobs = result["ka"] * c + result["kd"]
-            E = float(np.exp(-kobs * (b - a)))
+            if result.get("inj_E") and k < len(result["inj_E"]):
+                E = float(result["inj_E"][k])          # from the fitted model, any binding model
+            else:
+                E = float(np.exp(-(result["ka"] * c + result["kd"]) * (b - a)))
             row["frac"] = 1.0 - E
             if 1.0 - E > 1e-6:
                 row["Req"] = (row["observed"] - r_start * E) / (1.0 - E)
                 noise = result.get("rms", se_end)
                 row["Req_se"] = float(np.hypot(noise / np.sqrt(max(me.sum(), 1)), noise * E / np.sqrt(max(ms.sum(), 1)))
                                       / (1.0 - E))
-            row["Req_model"] = result["ka"] * c * result["Rmax"] / kobs if kobs > 0 else np.nan
+            if result.get("inj_Req") and k < len(result["inj_Req"]):
+                row["Req_model"] = float(result["inj_Req"][k])
+            else:
+                kobs = result["ka"] * c + result["kd"]
+                row["Req_model"] = result["ka"] * c * result["Rmax"] / kobs if kobs > 0 else np.nan
         rows.append(row)
     return rows

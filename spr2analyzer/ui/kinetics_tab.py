@@ -16,8 +16,20 @@ import pyqtgraph as pg
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .. import exporters
-from ..kinetics import (Curve, UNIT_FACTORS, conc_to_molar, fit_global_11, fit_titration,
+from ..kinetics import (Curve, TITRATION_MODELS, UNIT_FACTORS, conc_to_molar, fit_global_11, fit_titration,
                         steady_state_affinity, titration_isotherm)
+
+# extra parameters reported per titration model: (key, column label, scale)
+MODEL_EXTRAS = {
+    "1:1": [],
+    "mt": [("km", "km (resp./(M·s))", 1.0)],
+    "hill": [("n", "Hill n", 1.0)],
+    "het": [("KD2", "KD site 2 (nM)", 1e9), ("Rmax1", "Rmax site 1", 1.0), ("Rmax2", "Rmax site 2", 1.0)],
+}
+
+
+def kd_label(model):
+    return "K½" if model == "hill" else "KD"
 from .theme import Section, T, primary, pt, section_panel
 from .common import FloatEdit, ch_color, make_plot, save_plot_image, info, error
 
@@ -142,6 +154,15 @@ class KineticsTab(QtWidgets.QWidget):
         hb.addWidget(self.kt_btn_series)
         self.s_ktinj.addLayout(hb)
 
+        self.kt_model = QtWidgets.QComboBox()
+        for key, lab in TITRATION_MODELS.items():
+            self.kt_model.addItem(lab, key)
+        self.kt_model.setToolTip(
+            "1:1 Langmuir: A + B ⇌ AB.\n"
+            "1:1 + mass transport: binding limited by transport of analyte to the surface (adds km).\n"
+            "Cooperative (Hill): rate ∝ Cⁿ, for responses that rise faster than the concentration "
+            "(oligomers, avidity, cooperativity). Reports K½ and n.\n"
+            "Heterogeneous ligand: two independent 1:1 sites with their own ka, kd and Rmax.")
         self.kt_bulk = QtWidgets.QCheckBox("Fit bulk (RI) jump per injection")
         self.kt_bulk.setChecked(True)
         self.kt_drift = QtWidgets.QCheckBox("Fit linear baseline drift")
@@ -151,8 +172,12 @@ class KineticsTab(QtWidgets.QWidget):
         self.kt_kd = FloatEdit(1e-3, 1e-7, 10, 6, 1e-4)
         self.kt_btn_fit = QtWidgets.QPushButton("Fit kinetic titration")
         self.kt_btn_exp = QtWidgets.QPushButton("Export data + fit…")
+        self.kt_btn_curves = QtWidgets.QPushButton("Export individual curves…")
+        self.kt_btn_curves.setToolTip("Cut the titration into one curve per injection (time from injection start), "
+                                      "for every ticked channel, and save them for Excel, TraceDrawer or Scrubber")
         self.s_ktopts = Section("Fit options", "kt_opts")
         fo = self.s_ktopts.form()
+        fo.addRow("Model", self.kt_model)
         fo.addRow(self.kt_bulk)
         fo.addRow(self.kt_drift)
         fo.addRow("Initial ka (1/Ms)", self.kt_ka)
@@ -161,6 +186,7 @@ class KineticsTab(QtWidgets.QWidget):
         gk = QtWidgets.QGridLayout()
         gk.addWidget(primary(self.kt_btn_fit), 0, 0)
         gk.addWidget(self.kt_btn_exp, 0, 1)
+        gk.addWidget(self.kt_btn_curves, 1, 0, 1, 2)
         self.s_ktopts.addLayout(gk)
 
         # ---------------------------------------------------------- results
@@ -209,6 +235,7 @@ class KineticsTab(QtWidgets.QWidget):
         self.kt_btn_series.clicked.connect(self._dilution_series)
         self.kt_btn_fit.clicked.connect(self.fit_titration)
         self.kt_btn_exp.clicked.connect(self.export_titration)
+        self.kt_btn_curves.clicked.connect(self.export_curves_dialog)
         self.kt_chlist.itemChanged.connect(self._kt_preview)
         self.kt_rep.valueChanged.connect(lambda *a: self._kt_draw())
         for w in (self.kt_start, self.kt_end, self.kt_base):
@@ -526,7 +553,7 @@ class KineticsTab(QtWidgets.QWidget):
             if res is not None and ch in res["per"]:
                 r = res["per"][ch]
                 self.plot.plot(r["t"] / 60, r["fit"], pen=pg.mkPen(T("plot_fg"), width=1.6, style=QtCore.Qt.DashLine),
-                               name="1:1 fit" if ch == chans[0] else None)
+                               name=f"{TITRATION_MODELS[r['model']]} fit" if ch == chans[0] else None)
                 self.plot_res.plot(r["t"] / 60, r["y"] - r["fit"],
                                    pen=pg.mkPen(ch_color(ch) if multi else T("plot_fg"), width=1))
         if res is not None:
@@ -610,8 +637,9 @@ class KineticsTab(QtWidgets.QWidget):
                            symbolPen=pg.mkPen(T("plot_fg"), width=0.8),
                            name=f"Req, extrapolated{tag}" if k == 0 else None)
             m = res["mean"]
-            p.plot(cc, m["Rmax"] * cc / (cc + m["KD"]), pen=pg.mkPen(T("muted"), width=1.4, style=QtCore.Qt.DashLine),
-                   name=f"from kinetic fit{tag}: KD {fmt_molar(m['KD'])}")
+            yy = res["eq"](cc) if "eq" in res else m["Rmax"] * cc / (cc + m["KD"])
+            p.plot(cc, yy, pen=pg.mkPen(T("muted"), width=1.4, style=QtCore.Qt.DashLine),
+                   name=f"from kinetic fit{tag}: {kd_label(res.get('model', '1:1'))} {fmt_molar(m['KD'])}")
         for key, vals, sig, style, label in (("Req", Req, Rsem, QtCore.Qt.SolidLine, "Langmuir fit to Req"),
                                               ("observed", obs, osem, QtCore.Qt.DotLine, "Langmuir fit to end of inj.")):
             ok = np.isfinite(vals)
@@ -698,7 +726,8 @@ class KineticsTab(QtWidgets.QWidget):
                 try:
                     per[ch] = fit_titration(t, y, sch, fit_bulk=self.kt_bulk.isChecked(),
                                             fit_drift=self.kt_drift.isChecked(),
-                                            ka0=self.kt_ka.value(), kd0=self.kt_kd.value())
+                                            ka0=self.kt_ka.value(), kd0=self.kt_kd.value(),
+                                            model=self.kt_model.currentData() or "1:1")
                 except Exception as e:  # noqa: BLE001
                     failed.append(f"{self.s.labels[ch]}: {e}")
                 QtWidgets.QApplication.processEvents()
@@ -707,26 +736,43 @@ class KineticsTab(QtWidgets.QWidget):
         if not per:
             error(self, "Fit failed:\n" + "\n".join(failed))
             return
-        keys = ("ka", "kd", "KD", "Rmax", "rms", "chi2")
+        model = next(iter(per.values()))["model"]
+        mlabel = TITRATION_MODELS[model]
+        K = kd_label(model)
+        extras = MODEL_EXTRAS[model]
+        keys = ("ka", "kd", "KD", "Rmax", "rms", "chi2") + tuple(k for k, _, _ in extras)
         mean, sd = {}, {}
         for key in keys:
             v = np.array([per[c][key] for c in per], float)
             mean[key] = float(v.mean())
             sd[key] = float(v.std(ddof=1)) if v.size > 1 else np.nan
-        self.kt_result = {"per": per, "mean": mean, "sd": sd, "chans": list(per)}
+        self.kt_result = {"per": per, "mean": mean, "sd": sd, "chans": list(per), "model": model,
+                          "eq": lambda C: np.mean([r["eq"](C) for r in per.values()], axis=0)}
         n = len(per)
         concs = ", ".join(f"{c * 1e9:.3g}" for _, _, c in sch)
-        lines = ["1:1 kinetic titration (single-cycle) fit",
+        ka_unit = "1/(Mⁿ·s)" if model == "hill" else "1/(M·s)"
+        lines = [f"Kinetic titration (single-cycle) fit, model: {mlabel}",
                  f"Data: {name} ({unit})   injections: {len(sch)}, concentrations (nM): {concs}"]
         if n == 1:
             ch = next(iter(per))
             r = per[ch]
             e = r["errors"]
+
+            def pm(key, fmt=".2g", scale=1.0):
+                return f"  ± {e[key] * scale:{fmt}}" if key in e and np.isfinite(e[key]) else ""
             lines += [f"Channel: {self.s.labels[ch]}",
-                      f"ka  = {r['ka']:.4g} 1/(M·s)" + (f"  ± {e['ka']:.2g}" if "ka" in e else ""),
-                      f"kd  = {r['kd']:.4g} 1/s" + (f"  ± {e['kd']:.2g}" if "kd" in e else ""),
-                      f"KD  = {r['KD']:.4g} M  ({r['KD'] * 1e9:.4g} nM)",
-                      f"Rmax = {r['Rmax']:.4g} {unit}" + (f"  ± {e['Rmax']:.2g}" if "Rmax" in e else "")]
+                      f"ka  = {r['ka']:.4g} {ka_unit}" + pm("ka"),
+                      f"kd  = {r['kd']:.4g} 1/s" + pm("kd"),
+                      f"{K}  = {r['KD']:.4g} M  ({r['KD'] * 1e9:.4g}" + pm("KD", ".2g", 1e9) + " nM)",
+                      f"Rmax = {r['Rmax']:.4g} {unit}" + pm("Rmax")]
+            if model == "hill":
+                lines.append(f"Hill n = {r['n']:.3g}" + pm("n") + "   (n > 1: the response rises faster than C)")
+            if model == "mt":
+                lines.append(f"km = {r['km']:.4g} {unit}/(M·s)" + pm("km") +
+                             f"   (transport limits binding when ka·Rmax/km = {r['ka'] * r['Rmax'] / r['km']:.3g} ≫ 1)")
+            if model == "het":
+                lines += [f"site 1: ka {r['ka']:.4g}, kd {r['kd']:.4g}, KD {r['KD'] * 1e9:.4g} nM, Rmax {r['Rmax1']:.4g}",
+                          f"site 2: ka {r['ka2']:.4g}, kd {r['kd2']:.4g}, KD {r['KD2'] * 1e9:.4g} nM, Rmax {r['Rmax2']:.4g}"]
             if r["bulk"]:
                 lines.append("bulk = " + ", ".join(f"{v:.3g}" for v in r["bulk"]))
             if self.kt_drift.isChecked():
@@ -736,18 +782,31 @@ class KineticsTab(QtWidgets.QWidget):
                       "(± here = standard errors of the fit)"]
         else:
             lines.append(f"Channels fitted separately: {n}")
-            lines.append(f"{'channel':<10} {'ka (1/Ms)':>11} {'kd (1/s)':>11} {'KD (nM)':>9} {'Rmax':>9} {'RMS':>9}")
+            ex_h = "".join(f" {lab_:>10.10}" for _, lab_, _ in extras)
+            lines.append(f"{'channel':<10} {'ka':>11} {'kd (1/s)':>11} {K + ' (nM)':>9} {'Rmax':>9} {'RMS':>9}{ex_h}")
             for ch, r in per.items():
+                ex_v = "".join(f" {r[k] * f:>10.4g}" for k, _, f in extras)
                 lines.append(f"{self.s.labels[ch].split(' ')[0]:<10} {r['ka']:>11.4g} {r['kd']:>11.4g} "
-                             f"{r['KD'] * 1e9:>9.4g} {r['Rmax']:>9.4g} {r['rms']:>9.3g}")
+                             f"{r['KD'] * 1e9:>9.4g} {r['Rmax']:>9.4g} {r['rms']:>9.3g}{ex_v}")
             sem = {k: sd[k] / np.sqrt(n) for k in keys}
             lines += [f"Mean of {n} channels (± SD, SEM in brackets):",
-                      f"ka  = {mean['ka']:.4g} ± {sd['ka']:.2g} ({sem['ka']:.2g}) 1/(M·s)",
+                      f"ka  = {mean['ka']:.4g} ± {sd['ka']:.2g} ({sem['ka']:.2g}) {ka_unit}",
                       f"kd  = {mean['kd']:.4g} ± {sd['kd']:.2g} ({sem['kd']:.2g}) 1/s",
-                      f"KD  = {mean['KD']:.4g} ± {sd['KD']:.2g} ({sem['KD']:.2g}) M  "
+                      f"{K}  = {mean['KD']:.4g} ± {sd['KD']:.2g} ({sem['KD']:.2g}) M  "
                       f"({mean['KD'] * 1e9:.4g} ± {sd['KD'] * 1e9:.2g} nM)",
-                      f"Rmax = {mean['Rmax']:.4g} ± {sd['Rmax']:.2g} ({sem['Rmax']:.2g}) {unit}",
-                      f"t½ (dissociation, from mean kd) = {np.log(2) / mean['kd']:.4g} s"]
+                      f"Rmax = {mean['Rmax']:.4g} ± {sd['Rmax']:.2g} ({sem['Rmax']:.2g}) {unit}"]
+            for k, lab_, f in extras:
+                lines.append(f"{lab_} = {mean[k] * f:.4g} ± {sd[k] * f:.2g} ({sem[k] * f:.2g})")
+            lines.append(f"t½ (dissociation, from mean kd) = {np.log(2) / mean['kd']:.4g} s")
+        stuck = sorted({p_ for r in per.values() for p_ in r.get("at_limit", [])})
+        if "kd" in stuck:
+            lines.append(f"Warning: kd ran to its lower limit (1e-7 1/s) on at least one channel. There is too little "
+                         f"dissociation in the data to measure kd, so {K} is not determined (it is an upper limit).")
+        if "ka" in stuck:
+            lines.append("Warning: ka ran to a limit of its range on at least one channel; the fit is not reliable.")
+        if model == "1:1":
+            lines.append("If the fit misses the shape (e.g. near-straight segments while the data curve), try another "
+                         "model: the 1:1 rate can only grow in proportion to the concentration.")
         if failed:
             lines += ["", "Not fitted:"] + failed
         self._kt_draw()
@@ -782,7 +841,8 @@ class KineticsTab(QtWidgets.QWidget):
             ["Response unit", unit],
             ["Channels", ", ".join(lab(c) for c in chans)],
             ["Fit window (min)", f"{self.kt_start.value():g} – {self.kt_end.value():g}"],
-            ["Model", "1:1 Langmuir, piecewise over the injections"
+            ["Model", TITRATION_MODELS.get(res["model"] if res else self.kt_model.currentData(), "1:1 Langmuir")
+                      + ", piecewise over the injections"
                       + (", bulk jump per injection" if self.kt_bulk.isChecked() else "")
                       + (", linear drift" if self.kt_drift.isChecked() else "")],
             ["Isotherm report window (s)", num(self.kt_rep.value())],
@@ -791,24 +851,29 @@ class KineticsTab(QtWidgets.QWidget):
                     [[k + 1, num(a / 60, 3), num(b / 60, 3), num(b - a, 1), num(c * 1e9)]
                      for k, (a, b, c) in enumerate(sch)]))
         if res is not None:
+            model = res.get("model", "1:1")
+            K = kd_label(model)
+            extras = MODEL_EXTRAS[model]
             rows = []
             for ch, r in res["per"].items():
                 e = r.get("errors", {})
                 rows.append([lab(ch), num(r["ka"]), num(e.get("ka")), num(r["kd"]), num(e.get("kd")),
-                             num(r["KD"] * 1e9), num(r["Rmax"]), num(e.get("Rmax")), num(r["rms"]),
-                             num(np.log(2) / r["kd"] / 60)])
+                             num(r["KD"] * 1e9), num(e.get("KD", np.nan) * 1e9), num(r["Rmax"]), num(e.get("Rmax")),
+                             num(r["rms"]), num(np.log(2) / r["kd"] / 60)] + [num(r[k] * f) for k, _, f in extras])
             n = len(res["per"])
             if n > 1:
                 m, sd = res["mean"], res["sd"]
-                rows.append(["Mean", num(m["ka"]), "", num(m["kd"]), "", num(m["KD"] * 1e9), num(m["Rmax"]), "",
-                             num(m["rms"]), num(np.log(2) / m["kd"] / 60)])
-                rows.append(["SD", num(sd["ka"]), "", num(sd["kd"]), "", num(sd["KD"] * 1e9), num(sd["Rmax"]), "",
-                             num(sd["rms"]), ""])
+                rows.append(["Mean", num(m["ka"]), "", num(m["kd"]), "", num(m["KD"] * 1e9), "", num(m["Rmax"]), "",
+                             num(m["rms"]), num(np.log(2) / m["kd"] / 60)] + [num(m[k] * f) for k, _, f in extras])
+                rows.append(["SD", num(sd["ka"]), "", num(sd["kd"]), "", num(sd["KD"] * 1e9), "", num(sd["Rmax"]), "",
+                             num(sd["rms"]), ""] + [num(sd[k] * f) for k, _, f in extras])
                 rows.append(["SEM", num(sd["ka"] / np.sqrt(n)), "", num(sd["kd"] / np.sqrt(n)), "",
-                             num(sd["KD"] * 1e9 / np.sqrt(n)), num(sd["Rmax"] / np.sqrt(n)), "", "", ""])
-            out.append(("Kinetic fit (SE = standard error of the fit)",
-                        ["Channel", "ka (1/(M·s))", "ka SE", "kd (1/s)", "kd SE", "KD (nM)",
-                         f"Rmax ({unit})", "Rmax SE", f"RMS residual ({unit})", "t½ dissociation (min)"], rows))
+                             num(sd["KD"] * 1e9 / np.sqrt(n)), "", num(sd["Rmax"] / np.sqrt(n)), "", "", ""]
+                            + [num(sd[k] * f / np.sqrt(n)) for k, _, f in extras])
+            out.append((f"Kinetic fit, {TITRATION_MODELS[model]} (SE = standard error of the fit)",
+                        ["Channel", "ka (1/(Mⁿ·s))" if model == "hill" else "ka (1/(M·s))", "ka SE", "kd (1/s)",
+                         "kd SE", f"{K} (nM)", f"{K} SE (nM)", f"Rmax ({unit})", "Rmax SE",
+                         f"RMS residual ({unit})", "t½ dissociation (min)"] + [lab_ for _, lab_, _ in extras], rows))
         if iso and iso["rows"]:
             e = "SD" if iso["n_ch"] > 1 else "SE"
             rows = []
@@ -833,7 +898,7 @@ class KineticsTab(QtWidgets.QWidget):
                 fr.append([names.get(key, key), "" if und else num(KD * 1e9), "" if und else num(st["KD_se"] * 1e9),
                            "" if und else num(Rmax), num(st["r2"], 4), "no saturation, KD not determined" if und else "ok"])
             if res is not None:
-                fr.append(["Kinetic fit, KD = kd/ka", num(res["mean"]["KD"] * 1e9),
+                fr.append([f"Kinetic fit ({TITRATION_MODELS[res.get('model', '1:1')]})", num(res["mean"]["KD"] * 1e9),
                            num(res["sd"]["KD"] * 1e9) if len(res["per"]) > 1 else "", num(res["mean"]["Rmax"]), "",
                            "mean ± SD of channels" if len(res["per"]) > 1 else "ok"])
             out.append(("Affinity", ["Method", "KD (nM)", "± (nM)", f"Rmax ({unit})", "R²", "Note"], fr))
@@ -864,6 +929,143 @@ class KineticsTab(QtWidgets.QWidget):
             data.append(col)
             hdr.append(h)
         return ["Time (min)"] + hdr, data
+
+    def titration_curves(self, zero=True, include_fit=True):
+        """One curve per injection and channel: from the injection start to the next injection
+        (the last one runs to the end of the window, so it includes the dissociation).
+        Time is in seconds from the injection start. zero=True starts each curve at 0."""
+        if self.s is None:
+            return []
+        sch = self.schedule()
+        res = self.kt_result
+        out = []
+        for ch in self.kt_channels():
+            t, y, name, unit = self.kt_data(ch)
+            if not t.size:
+                continue
+            lab = self.s.labels[ch].split(" ")[0]
+            r = res["per"].get(ch) if res is not None else None
+            fit = r["fit"] if (r is not None and len(r["t"]) == len(t)) else None
+            for k, (a, b, c) in enumerate(sch):
+                stop = sch[k + 1][0] if k + 1 < len(sch) else t[-1] + 1e-9
+                m = (t >= a) & (t < stop)
+                if m.sum() < 3:
+                    continue
+                tt, yy = t[m] - a, y[m].copy()
+                ff = fit[m].copy() if (fit is not None and include_fit) else None
+                y0 = float(np.mean(yy[:3])) if zero else 0.0
+                if ff is not None and zero:
+                    ff = ff - float(ff[0])
+                out.append(dict(name=f"{lab} {k + 1} {fmt_molar(c)}", ch=ch, channel=lab, k=k + 1, conc=c,
+                                t=tt, y=yy - y0, fit=ff, t_inj_start=0.0, t_inj_end=b - a, unit=unit,
+                                start_min=a / 60))
+        return out
+
+    def export_curves_dialog(self):
+        if self.s is None:
+            return
+        if not self.schedule():
+            info(self, "Add the injections first (Fill from INJ events, or Add).")
+            return
+        dlg = QtWidgets.QDialog(self)
+        dlg.setWindowTitle("Export individual curves")
+        fl = QtWidgets.QFormLayout(dlg)
+        cmb = QtWidgets.QComboBox()
+        cmb.addItems(["Excel (.xlsx)", "CSV (.csv)", "TraceDrawer text (.txt)", "Scrubber2 text (.txt)"])
+        cb_zero = QtWidgets.QCheckBox("Start each curve at zero")
+        cb_zero.setChecked(True)
+        cb_zero.setToolTip("Subtract each curve's response at its injection start, so the curves overlay")
+        cb_fit = QtWidgets.QCheckBox("Include the fitted curves (Excel and CSV)")
+        cb_fit.setChecked(self.kt_result is not None)
+        cb_fit.setEnabled(self.kt_result is not None)
+        n_ch = len(self.kt_channels())
+        lbl = QtWidgets.QLabel(f"{len(self.schedule())} injections × {n_ch} channel{'s' if n_ch > 1 else ''}. "
+                               "Each curve runs from its injection start to the next injection; the last one "
+                               "includes the dissociation.")
+        lbl.setWordWrap(True)
+        fl.addRow(lbl)
+        fl.addRow("Format", cmb)
+        fl.addRow(cb_zero)
+        fl.addRow(cb_fit)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        bb.accepted.connect(dlg.accept)
+        bb.rejected.connect(dlg.reject)
+        fl.addRow(bb)
+        if not dlg.exec():
+            return
+        self.export_curves(cmb.currentIndex(), cb_zero.isChecked(), cb_fit.isChecked())
+
+    def export_curves(self, fmt=0, zero=True, include_fit=True, fn=None):
+        curves = self.titration_curves(zero, include_fit)
+        if not curves:
+            info(self, "No data in the titration window.")
+            return
+        ext, flt = [(".xlsx", "Excel (*.xlsx)"), (".csv", "CSV (*.csv)"), (".txt", "TraceDrawer text (*.txt)"),
+                    (".txt", "Scrubber2 text (*.txt)")][fmt]
+        if fn is None:
+            sug = os.path.splitext(self.s.m.path)[0] + ("_curves_scrubber" if fmt == 3 else
+                                                        "_curves_tracedrawer" if fmt == 2 else "_curves") + ext
+            fn, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Export individual curves", sug, flt)
+            if not fn:
+                return
+        unit = curves[0]["unit"]
+        try:
+            if fmt == 2:
+                exporters.export_tracedrawer_txt(fn, curves, unit)
+            elif fmt == 3:
+                exporters.export_scrubber(fn, curves, f"Response ({unit})")
+            else:
+                hdr, cols = [], []
+                for c in curves:
+                    hdr += [f"{c['name']} time (s)", f"{c['name']} response ({unit})"]
+                    cols += [np.round(c["t"], 3), c["y"]]
+                    if c["fit"] is not None:
+                        hdr.append(f"{c['name']} fit ({unit})")
+                        cols.append(c["fit"])
+                if fmt == 1:
+                    exporters.export_curves_csv(fn, cols, hdr)
+                else:
+                    info_rows = [["Curve", "Channel", "Injection", "Concentration (nM)", "Injection start (min)",
+                                  "Contact time (s)", "Curve length (s)", "Zeroed at start"]]
+                    for c in curves:
+                        info_rows.append([c["name"], c["channel"], c["k"], float(c["conc"] * 1e9),
+                                          round(c["start_min"], 3), round(c["t_inj_end"], 1),
+                                          round(float(c["t"][-1]), 1), "yes" if zero else "no"])
+                    self._curves_xlsx(fn, info_rows, hdr, cols)
+        except PermissionError:
+            error(self, f"Could not write {fn}.\nIs it open in another program?")
+            return
+        info(self, f"Saved {len(curves)} curves to\n{fn}")
+
+    @staticmethod
+    def _curves_xlsx(fn, info_rows, hdr, cols):
+        from openpyxl import Workbook
+        from openpyxl.styles import Alignment, Font, PatternFill
+        from openpyxl.utils import get_column_letter
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Curves"
+        head_font, fill = Font(bold=True, color="FFFFFF"), PatternFill("solid", fgColor="3B5B85")
+        for j, h in enumerate(hdr, 1):
+            c = ws.cell(row=1, column=j, value=h)
+            c.font, c.fill = head_font, fill
+            c.alignment = Alignment(horizontal="center", wrap_text=True)
+            ws.column_dimensions[get_column_letter(j)].width = 14
+        ws.row_dimensions[1].height = 45
+        for j, col in enumerate(cols, 1):
+            for i, v in enumerate(col, 2):
+                if v is not None and np.isfinite(v):
+                    ws.cell(row=i, column=j, value=float(v))
+        ws.freeze_panes = "A2"
+        wi = wb.create_sheet("Curve list")
+        for i, row in enumerate(info_rows, 1):
+            for j, v in enumerate(row, 1):
+                c = wi.cell(row=i, column=j, value=v)
+                if i == 1:
+                    c.font, c.fill = head_font, fill
+        for j in range(1, len(info_rows[0]) + 1):
+            wi.column_dimensions[get_column_letter(j)].width = 18
+        wb.save(fn)
 
     def export_titration(self):
         if self.s is None:

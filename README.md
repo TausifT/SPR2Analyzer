@@ -5,6 +5,10 @@ A desktop app for Windows and macOS that opens **BioNavis MP-SPR Navi `.spr2`** 
 * **New to the app?** Read the [Explainer](docs/EXPLAINER.md). It covers what MP-SPR data is, what the app calculates and how.
 * **Using the app?** The [User Manual](docs/MANUAL.md) walks through every page, setting and export.
 
+**New in 1.3.0**
+* **Kinetic titration models:** 1:1, 1:1 + mass transport, cooperative (Hill) and heterogeneous ligand. The isotherm and exports follow the chosen model.
+* **Export individual curves:** the titration cut into one curve per injection, for Excel, CSV, TraceDrawer or Scrubber2.
+
 **New in 1.2.0**
 * **Save analysis** (Ctrl+S) writes a `.spra` file next to the measurement, and the analysis comes back automatically when the file is opened again.
 * **Kinetic titration:** several channels can be fitted together and averaged. Each injection is colour-coded, and there is a concentration vs Req isotherm with Langmuir fits.
