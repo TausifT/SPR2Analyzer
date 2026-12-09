@@ -357,10 +357,54 @@ def _one_phase(tt, yy, L):
                              or abs(abs(S) - 50 * span) < 1e-6 * span)}
 
 
+def _dissociation(t, y, b, skip=10.0):
+    """Fit the buffer phase after the last injection with R = Y0·exp(−kd·(t − b)), i.e. decay to the
+    baseline before the first injection (0). The first `skip` s (bulk jump) are left out.
+    When the signal does not fall measurably, kd is reported as an upper limit."""
+    m = (t >= b + skip) & np.isfinite(y)
+    if m.sum() < 10:
+        return None
+    tt, yy = t[m] - b, y[m]
+    T = float(tt[-1])
+    f = lambda x: x[0] * np.exp(-10 ** x[1] * tt) - yy
+    best = None
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        for lk in (-7, -5, -4, -3, -2):
+            try:
+                sol = least_squares(f, [float(yy[0]), lk], bounds=([-np.inf, -9], [np.inf, 0]))
+            except Exception:  # noqa: BLE001
+                continue
+            if best is None or sol.cost < best.cost:
+                best = sol
+    if best is None:
+        return None
+    Y0, lk = best.x
+    kd = 10 ** lk
+    rms = float(np.sqrt(np.mean(best.fun ** 2)))
+    se = np.nan
+    try:
+        cov = np.linalg.pinv(best.jac.T @ best.jac) * float(best.fun @ best.fun) / max(1, tt.size - 2)
+        se = float(kd * np.log(10) * np.sqrt(max(cov[1, 1], 0.0)))
+    except Exception:  # noqa: BLE001
+        pass
+    drop = float(Y0 * (1 - np.exp(-kd * T)))
+    # the decay must stand clearly above the scatter (2× the RMS residual; slow drift makes the
+    # noise of an average an over-optimistic yardstick)
+    kd_lim = float(2 * rms / (abs(Y0) * T)) if Y0 != 0 else np.nan
+    measurable = bool(drop > 2 * rms and np.isfinite(se) and kd > 2 * se and kd > kd_lim)
+    ul = float(max(kd + 2 * se if np.isfinite(se) else kd, kd_lim)) if not measurable else np.nan
+    fit = np.full_like(t, np.nan)
+    fit[m] = Y0 * np.exp(-kd * (t[m] - b))
+    return {"kd": float(kd), "kd_se": se, "Y0": float(Y0), "length": T, "drop": drop, "rms": rms,
+            "measurable": measurable, "kd_upper": ul, "half_time": float(np.log(2) / kd), "fit": fit, "mask": m}
+
+
 def fit_titration_opa(t, y, schedule):
     """Each injection fitted on its own with a one-phase association (like GraphPad Prism),
     then kobs = ka·C + kd by a weighted straight line through kobs vs C, and the plateaus
-    vs C by a Langmuir isotherm."""
+    vs C by a Langmuir isotherm. The buffer phase after the last injection is fitted with a
+    one-phase decay to the baseline, giving kd (or an upper limit when nothing dissociates)."""
     segs, fit = [], np.full_like(t, np.nan)
     for k, (a, b, c) in enumerate(schedule):
         m = (t >= a) & (t <= b)
@@ -407,6 +451,25 @@ def fit_titration_opa(t, y, schedule):
         KDss, Rmax, _, st = steady_state_affinity(C[good], P[good], full=True)
     except Exception:  # noqa: BLE001
         KDss, Rmax, st = np.nan, np.nan, {}
+    # dissociation after the last injection
+    diss = _dissociation(t, y, schedule[-1][1])
+    if diss is not None:
+        fit[diss["mask"]] = diss["fit"][diss["mask"]]
+        if diss["measurable"]:
+            if not (np.isfinite(kd) and kd > 0) and ka > 0:
+                kd = diss["kd"]
+                errs["kd"] = diss["kd_se"]
+                KD = kd / ka
+                if "ka" in errs:
+                    errs["KD"] = float(KD * np.hypot(errs["ka"] / ka, diss["kd_se"] / kd))
+                warn.append("kd and KD are taken from the dissociation phase (the kobs line gave no usable kd).")
+        else:
+            lim = f"kd < {diss['kd_upper']:.2g} 1/s (t½ > {np.log(2) / diss['kd_upper'] / 3600:.3g} h)"
+            if ka > 0:
+                lim += f", so KD = kd/ka < {diss['kd_upper'] / ka * 1e9:.3g} nM"
+            warn.append(f"Dissociation: the signal does not fall measurably in {diss['length'] / 60:.1f} min of "
+                        f"buffer (fitted decay {diss['drop']:.2g}, noise {diss['rms']:.2g}): {lim}. "
+                        "A longer dissociation is needed to measure kd.")
     resid = y - fit
     ok = np.isfinite(resid)
     KDc = KD if np.isfinite(KD) else KDss
@@ -420,7 +483,10 @@ def fit_titration_opa(t, y, schedule):
             if len(segs) == len(schedule) else [],
             "inj_Req": [np.nan if s_["at_limit"] else s_["plateau"] for s_ in segs] if len(segs) == len(schedule) else [],
             "eq": (lambda Cx, R=Rmax, K_=KDc: R * np.asarray(Cx, float) / (np.asarray(Cx, float) + K_)),
-            "segments": segs, "warnings": warn, "at_limit": []}
+            "segments": segs, "warnings": warn, "at_limit": [],
+            "diss": ({k: v for k, v in diss.items() if k not in ("fit", "mask")} if diss else None),
+            "kd_diss": (diss["kd"] if (diss and diss["measurable"]) else np.nan),
+            "kd_diss_upper": (diss["kd_upper"] if diss else np.nan)}
 
 
 def fit_titration(t, y, schedule, fit_bulk=True, fit_drift=False, ka0=1e5, kd0=1e-3, model="1:1",

@@ -208,6 +208,10 @@ Choose the **Method** first.
    * **Heterogeneous ligand (2 sites):** two independent 1:1 sites, each with its own ka, kd and Rmax. Site 1 is the tighter one.
    * **One-phase association, each injection:** every injection is fitted on its own with Y = Y0 + (Plateau − Y0)(1 − e^(−kobs·t)), as in GraphPad Prism. ka and kd come from a weighted straight line through kobs vs C. KD also comes from a Langmuir fit to the plateaus. Results list kobs, t½, Y0, plateau and span per injection. An injection that is almost straight has no defined plateau; it is flagged and left out of the isotherm.
 
+     The buffer phase after the last injection, up to **End**, is fitted with a one-phase decay to the baseline, R = Y0·e^(−kd·t). The first 10 s are skipped for the bulk jump. Set **End** well after the last injection to include it.
+     * If the decay stands clearly above the noise (more than 2× the RMS residual), kd and t½ are reported. They also give KD = kd/ka when the kobs line has no usable intercept.
+     * Otherwise kd is reported as an upper limit, and KD = kd/ka as an upper limit too. A KD from the plateaus is then only apparent: plateaus are true equilibria only if the complex can dissociate.
+
    If the 1:1 fit draws near-straight segments through curved data, try the other models and compare the RMS residual.
 5. **Start each injection at the measured response** (on by default) restarts the model at the measured response at every injection start and end. Each injection's fit then starts where its data start, and ka, kd and Rmax stay shared. Untick it for one continuous model curve through the whole titration.
 6. Optionally tick **Fit bulk (RI) jump per injection** and **Fit linear baseline drift**. These and the restart option do not apply to the one-phase model.

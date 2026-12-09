@@ -25,7 +25,8 @@ MODEL_EXTRAS = {
     "mt": [("km", "km (resp./(M·s))", 1.0)],
     "hill": [("n", "Hill n", 1.0)],
     "het": [("KD2", "KD site 2 (nM)", 1e9), ("Rmax1", "Rmax site 1", 1.0), ("Rmax2", "Rmax site 2", 1.0)],
-    "opa": [("KD_ss", "KD from plateaus (nM)", 1e9)],
+    "opa": [("KD_ss", "KD from plateaus (nM)", 1e9), ("kd_diss", "kd from dissociation (1/s)", 1.0),
+            ("kd_diss_upper", "kd upper limit (1/s)", 1.0)],
 }
 
 
@@ -824,10 +825,32 @@ class KineticsTab(QtWidgets.QWidget):
                                  f"{sg['Y0']:>9.4g} {sg['plateau']:>9.4g} {sg['span']:>9.4g} {sg['rms']:>8.3g}")
             lines.append("ka and kd: weighted straight line kobs = ka·C + kd. KD from plateaus: Langmuir fit "
                          "Plateau = Rmax·C/(KD + C); Rmax is from that fit.")
+            lines.append("Dissociation after the last injection: R = Y0·exp(−kd·t) towards the baseline "
+                         "(first 10 s left out for the bulk jump)")
+            for ch, r in per.items():
+                d_ = r.get("diss")
+                lab_ = self.s.labels[ch].split(" ")[0]
+                if not d_:
+                    lines.append(f"{lab_}: too little data after the last injection (extend End)")
+                elif d_["measurable"]:
+                    lines.append(f"{lab_}: kd = {d_['kd']:.4g} ± {d_['kd_se']:.2g} 1/s, t½ = {d_['half_time']:.4g} s, "
+                                 f"over {d_['length'] / 60:.1f} min, decay {d_['drop']:.3g} {unit}")
+                else:
+                    lines.append(f"{lab_}: no measurable decay in {d_['length'] / 60:.1f} min "
+                                 f"(fitted decay {d_['drop']:.2g} {unit}, noise {d_['rms']:.2g}): "
+                                 f"kd < {d_['kd_upper']:.2g} 1/s")
         elif not all(r.get("anchored") for r in per.values()):
             lines.append("The model runs continuously through the titration (not restarted at each injection).")
-        for w_ in dict.fromkeys(w_ for r in per.values() for w_ in r.get("warnings", [])):
+        for w_ in dict.fromkeys(w_ for r in per.values() for w_ in r.get("warnings", [])
+                                if not w_.startswith("Dissociation:")):
             lines.append("Warning: " + w_)
+        if model == "opa" and all(r.get("diss") and not r["diss"]["measurable"] for r in per.values()):
+            ul = max(r["diss"]["kd_upper"] for r in per.values())
+            ka_m = mean["ka"]
+            lines.append(f"Warning: nothing measurably dissociates, so kd < {ul:.2g} 1/s "
+                         f"(t½ > {np.log(2) / ul / 3600:.3g} h)" +
+                         (f" and KD = kd/ka < {ul / ka_m * 1e9:.3g} nM" if ka_m > 0 else "") +
+                         ". A longer dissociation is needed to measure kd.")
         stuck = sorted({p_ for r in per.values() for p_ in r.get("at_limit", [])})
         if "kd" in stuck:
             lines.append(f"Warning: kd ran to its lower limit (1e-7 1/s) on at least one channel. There is too little "
