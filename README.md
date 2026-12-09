@@ -7,6 +7,7 @@ A desktop app for Windows and macOS that opens **BioNavis MP-SPR Navi `.spr2`** 
 
 **New in 1.3.2**
 * **Kinetic titration:** the KD from the Langmuir fit to Req is now the main result, shown first in Results, on the isotherm graph and in the export, with per-channel fits.
+* **Sensing delay** on the Kinetics page shifts all injections by the time the sample takes to reach the sensor.
 * **One-phase titration model** also fits the dissociation after the last injection, giving kd, or an upper limit for kd and KD when nothing dissociates.
 
 **New in 1.3.1**

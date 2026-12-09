@@ -201,6 +201,7 @@ Choose the **Method** first.
    * **Dilution series…** fills the concentrations from a top concentration and a dilution factor.
    * **Add / Remove** edit the list by hand.
    * Each injection is shaded in its own colour, with its number and concentration at the top of the graph.
+   * **Sensing delay (offset)** is added to every injection's start and end (seconds; it can be negative). Use it for the time the sample takes to reach the sensor after the valve switch. Increase it until each shaded block starts where the response starts to change. The fits, isotherm and exports all use the shifted times; the table keeps the times as entered.
 4. Choose the **Model**:
    * **1:1 Langmuir:** A + B ⇌ AB. The binding rate grows in proportion to the concentration.
    * **1:1 + mass transport:** binding is slowed by transport of analyte to the surface. Adds km.

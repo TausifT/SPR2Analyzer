@@ -140,6 +140,11 @@ class KineticsTab(QtWidgets.QWidget):
         self.kt_tbl.setMinimumHeight(170)
         self.kt_len = FloatEdit(120, 1, 1e5, 0, 10, " s")
         self.kt_len.setToolTip("Contact time used when filling injections from events")
+        self.kt_delay = FloatEdit(0, -600, 600, 1, 1, " s")
+        self.kt_delay.setToolTip("Sensing delay: the time between the injection start in the table (or the INJ event) "
+                                 "and the moment the sample reaches the sensor. It is added to every injection's start "
+                                 "and end. The shaded injections on the graph move with it, so set it until each "
+                                 "shaded block starts where the response starts to change.")
         self.kt_btn_fill = QtWidgets.QPushButton("Fill from INJ events in range")
         self.kt_btn_add = QtWidgets.QPushButton("Add")
         self.kt_btn_del = QtWidgets.QPushButton("Remove")
@@ -155,6 +160,9 @@ class KineticsTab(QtWidgets.QWidget):
         hb.addWidget(self.kt_btn_del)
         hb.addWidget(self.kt_btn_series)
         self.s_ktinj.addLayout(hb)
+        fl2 = QtWidgets.QFormLayout()
+        fl2.addRow("Sensing delay (offset)", self.kt_delay)
+        self.s_ktinj.addLayout(fl2)
 
         self.kt_model = QtWidgets.QComboBox()
         for key, lab in TITRATION_MODELS.items():
@@ -252,7 +260,7 @@ class KineticsTab(QtWidgets.QWidget):
         self.kt_btn_curves.clicked.connect(self.export_curves_dialog)
         self.kt_chlist.itemChanged.connect(self._kt_preview)
         self.kt_rep.valueChanged.connect(lambda *a: self._kt_draw())
-        for w in (self.kt_start, self.kt_end, self.kt_base):
+        for w in (self.kt_start, self.kt_end, self.kt_base, self.kt_delay):
             w.valueChanged.connect(self._kt_preview)
         self.kt_tbl.itemChanged.connect(self._kt_preview)
         self._method_changed()
@@ -481,7 +489,8 @@ class KineticsTab(QtWidgets.QWidget):
                 continue
             cmb = self.kt_tbl.cellWidget(r, 3)
             unit = cmb.currentText() if cmb else "nM"
-            out.append((st, st + ln, conc_to_molar(c, unit)))
+            d = self.kt_delay.value()          # sample reaches the sensor this much later
+            out.append((st + d, st + d + ln, conc_to_molar(c, unit)))
         return sorted(out)
 
     def kt_channels(self):
@@ -954,12 +963,13 @@ class KineticsTab(QtWidgets.QWidget):
                       + (", bulk jump per injection" if self.kt_bulk.isChecked() else "")
                       + (", linear drift" if self.kt_drift.isChecked() else "")],
             ["Isotherm report window (s)", num(self.kt_rep.value())],
+            ["Sensing delay added to injection times (s)", num(self.kt_delay.value())],
             ["KD, Langmuir fit to Req (nM)", (lambda f_: "" if f_ is None else
                                               ("not determined" if f_[2].get("undetermined")
                                                else f"{f_[0] * 1e9:.4g} ± {f_[2]['KD_se'] * 1e9:.2g}"))(
                 (iso or {}).get("fits", {}).get("Req"))],
         ])]
-        out.append(("Injections", ["#", "Start (min)", "End (min)", "Duration (s)", "Concentration (nM)"],
+        out.append(("Injections", ["#", "Start at sensor (min)", "End at sensor (min)", "Duration (s)", "Concentration (nM)"],
                     [[k + 1, num(a / 60, 3), num(b / 60, 3), num(b - a, 1), num(c * 1e9)]
                      for k, (a, b, c) in enumerate(sch)]))
         if res is not None:
