@@ -75,7 +75,7 @@ A `*` in the title bar means there are unsaved changes. The app asks before clos
 * **Shift + wheel / drag:** zoom or pan the Y axis. This *pins* Y (📌). Click the pin to return to automatic Y.
 * **↕ button:** fits Y to the data you can see.
 * **Double-click:** moves the time cursor to that point.
-* **Right-click:** opens the plot menu (export, axis options).
+* **Right-click:** opens the plot menu (export, axis options). **Export… ▸ CSV table (clean)** writes the graph's curves as labelled column pairs (curve name and axis label), without error-bar and helper columns. On the Kinetics isotherm graph it writes three tidy tables instead: Affinity (KD from Req first, then per channel), the per-injection isotherm points, and the fitted curves on one concentration column in nM.
 * **Image…** saves the graph as PNG, JPEG or SVG. **Copy data** copies the plotted values to the clipboard, ready to paste into Excel.
 
 ## 4. SPR Curves

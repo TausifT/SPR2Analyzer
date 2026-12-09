@@ -228,6 +228,7 @@ class KineticsTab(QtWidgets.QWidget):
 
         self.plot = make_plot("Time from injection start (s)", "Response")
         self.plot_aff = make_plot("Concentration (M)", "Response at report point", legend=False)
+        self.plot_aff.getPlotItem().clean_tables = self.isotherm_csv_tables
         self.plot_aff.setLogMode(x=True, y=False)
         self.plot_res = make_plot("Time (min)", "Residual", legend=False)
         self.plot_res.setXLink(self.plot)
@@ -640,6 +641,7 @@ class KineticsTab(QtWidgets.QWidget):
         Rer = np.array([r["Req_err"] for r in rows])
         Rsem = np.array([r["Req_sem"] for r in rows])
         cc = np.logspace(np.log10(C.min() / 5), np.log10(C.max() * 5), 300)
+        self.kt_iso["curves"] = {"cc": cc}
         tag = f" (mean of {n_ch})" if n_ch > 1 else ""
         if n_ch > 1 and np.isfinite(oer).any():
             ok = np.isfinite(oer)
@@ -661,6 +663,7 @@ class KineticsTab(QtWidgets.QWidget):
                            name=f"Req, extrapolated{tag}" if k == 0 else None)
             m = res["mean"]
             yy = res["eq"](cc) if "eq" in res else m["Rmax"] * cc / (cc + m["KD"])
+            self.kt_iso["curves"][f"From kinetic fit, {TITRATION_MODELS[res.get('model', '1:1')]}"] = np.asarray(yy, float)
             p.plot(cc, yy, pen=pg.mkPen(T("muted"), width=1.1, style=QtCore.Qt.DashLine),
                    name=f"from kinetic fit{tag}: {kd_label(res.get('model', '1:1'))} {fmt_molar(m['KD'])}")
         for key, vals, sig, style, label in (("Req", Req, Rsem, QtCore.Qt.SolidLine, "Langmuir fit to Req"),
@@ -675,6 +678,7 @@ class KineticsTab(QtWidgets.QWidget):
                 continue
             st["undetermined"] = KD > 10 * C[ok].max()
             self.kt_iso["fits"][key] = (KD, Rmax, st)
+            self.kt_iso["curves"][label] = f(cc)
             p.plot(cc, f(cc), pen=(pg.mkPen(T("accent"), width=2.8) if key == "Req"
                                    else pg.mkPen(T("muted"), width=1.1, style=style)),
                    name=f"{label}: " + ("no saturation, KD not determined" if st["undetermined"]
@@ -1044,6 +1048,23 @@ class KineticsTab(QtWidgets.QWidget):
                            num(res["sd"]["KD"] * 1e9) if len(res["per"]) > 1 else "", num(res["mean"]["Rmax"]), "",
                            "mean ± SD of channels" if len(res["per"]) > 1 else "ok"])
             out.insert(aff_at, ("Affinity", ["Method", "KD (nM)", "± (nM)", f"Rmax ({unit})", "R²", "Note"], fr))
+        return out
+
+    def isotherm_csv_tables(self):
+        """Clean CSV for the isotherm graph's right-click Export: affinity results, the points,
+        and the fitted curves on one concentration column."""
+        iso = getattr(self, "kt_iso", None)
+        if not iso or not iso.get("rows"):
+            return None
+        out = [t for t in self._titration_tables() if t[0].startswith(("Affinity", "Isotherm"))]
+        cur = iso.get("curves") or {}
+        if len(cur) > 1:
+            cc = cur["cc"]
+            idx = np.unique(np.linspace(0, cc.size - 1, 61).round().astype(int))
+            names = [k for k in cur if k != "cc"]
+            unit = self.sg.scale_for(self.sg.cmb_p1.currentText())[1] if self.sg else ""
+            out.append(("Fitted curves", ["Concentration (nM)"] + [f"{n} ({unit})" for n in names],
+                        [[float(cc[i] * 1e9)] + [float(cur[n][i]) for n in names] for i in idx]))
         return out
 
     def _titration_trace(self):
