@@ -220,7 +220,9 @@ Choose the **Method** first.
    * **Several channels:** Results shows a row per channel, then mean ± SD, with the SEM in brackets.
    * A warning appears if kd runs to its lower limit. That means the data hold too little dissociation to measure kd, and KD is only an upper limit.
 
-**Isotherm.** The lower graph plots the response against concentration (log axis), one point per injection:
+**Affinity from Req (main result).** Results start with KD and Rmax from the Langmuir fit to Req, with its standard error and R². With several channels the fit is to the channel mean, and the KD of each channel's own Req fit is listed with their mean ± SD. Injections that reached under 50% of equilibrium are named, because their Req is a long extrapolation. The same numbers head the Excel report, and the Affinity table comes first on the Isotherm sheet. Req depends on the chosen model, since kobs (or the plateau) comes from that fit.
+
+**Isotherm.** The lower graph plots the response against concentration (log axis), one point per injection. Its title gives the KD from Req, and the Req fit is the thick coloured line:
 * Open squares are the response averaged over the last **Isotherm report window** seconds of each injection.
 * Filled circles are **Req**, the equilibrium response extrapolated with the fitted model (kobs = ka·C + kd for 1:1).
 * Both get a Langmuir fit, Req = Rmax·C/(KD + C). The dashed curve is the isotherm predicted by the kinetic fit.

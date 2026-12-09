@@ -652,7 +652,7 @@ class KineticsTab(QtWidgets.QWidget):
                            name=f"Req, extrapolated{tag}" if k == 0 else None)
             m = res["mean"]
             yy = res["eq"](cc) if "eq" in res else m["Rmax"] * cc / (cc + m["KD"])
-            p.plot(cc, yy, pen=pg.mkPen(T("muted"), width=1.4, style=QtCore.Qt.DashLine),
+            p.plot(cc, yy, pen=pg.mkPen(T("muted"), width=1.1, style=QtCore.Qt.DashLine),
                    name=f"from kinetic fit{tag}: {kd_label(res.get('model', '1:1'))} {fmt_molar(m['KD'])}")
         for key, vals, sig, style, label in (("Req", Req, Rsem, QtCore.Qt.SolidLine, "Langmuir fit to Req"),
                                               ("observed", obs, osem, QtCore.Qt.DotLine, "Langmuir fit to end of inj.")):
@@ -666,7 +666,8 @@ class KineticsTab(QtWidgets.QWidget):
                 continue
             st["undetermined"] = KD > 10 * C[ok].max()
             self.kt_iso["fits"][key] = (KD, Rmax, st)
-            p.plot(cc, f(cc), pen=pg.mkPen(T("plot_fg"), width=2 if key == "Req" else 1.4, style=style),
+            p.plot(cc, f(cc), pen=(pg.mkPen(T("accent"), width=2.8) if key == "Req"
+                                   else pg.mkPen(T("muted"), width=1.1, style=style)),
                    name=f"{label}: " + ("no saturation, KD not determined" if st["undetermined"]
                                         else f"KD {fmt_molar(KD)}"))
         vals = np.concatenate([(obs + np.nan_to_num(oer))[np.isfinite(obs)], (Req + np.nan_to_num(Rer))[np.isfinite(Req)]])
@@ -675,7 +676,29 @@ class KineticsTab(QtWidgets.QWidget):
             span = (hi - lo) or 1.0
             p.setXRange(np.log10(cc[0]), np.log10(cc[-1]), padding=0)
             p.setYRange(lo - 0.05 * span, hi + 1.3 * span, padding=0)
-        best = next((v for k_, v in self.kt_iso["fits"].items() if not v[2].get("undetermined")), None)
+        # per-channel Langmuir fits to Req, for the spread between replicate channels
+        req_ch = {}
+        chans = list(data)
+        if n_ch > 1 and all(len(r["values"]["Req"]) == len(chans) for r in rows):
+            for i, ch in enumerate(chans):
+                v = np.array([r["values"]["Req"][i] for r in rows], float)
+                ok = np.isfinite(v)
+                if ok.sum() < 2:
+                    continue
+                try:
+                    KD_i, Rm_i, _, st_i = steady_state_affinity(C[ok], v[ok], full=True)
+                except Exception:  # noqa: BLE001
+                    continue
+                st_i["undetermined"] = KD_i > 10 * C[ok].max()
+                req_ch[ch] = (KD_i, Rm_i, st_i)
+        self.kt_iso["req_ch"] = req_ch
+        fr = self.kt_iso["fits"].get("Req")
+        if fr is not None:
+            p.setTitle(f"KD from Req: {fmt_molar(fr[0])}" if not fr[2].get("undetermined")
+                       else "KD from Req: not determined (no saturation)", size=f"{pt(9)}pt")
+        else:
+            p.setTitle(None)
+        best = fr if (fr is not None and not fr[2].get("undetermined")) else None
         if best:
             p.addItem(pg.InfiniteLine(np.log10(best[0]), angle=90,
                                       pen=pg.mkPen(T("plot_fg"), width=1, style=QtCore.Qt.DotLine)), ignoreBounds=True)
@@ -863,8 +886,40 @@ class KineticsTab(QtWidgets.QWidget):
         if failed:
             lines += ["", "Not fitted:"] + failed
         self._kt_draw()
+        lines[2:2] = self.req_headline(unit)
         lines += self.isotherm_text(unit)
         self.txt.setPlainText("\n".join(lines))
+
+    def req_headline(self, unit):
+        """The affinity from the Langmuir fit to Req, shown first in the results."""
+        iso = getattr(self, "kt_iso", None)
+        out = ["", "AFFINITY: Langmuir fit to Req (equilibrium response per injection)"]
+        if not iso or "Req" not in iso["fits"]:
+            return out + ["  not available: fewer than 2 injections with a Req", ""]
+        KD, Rmax, st = iso["fits"]["Req"]
+        n_pts = st.get("n", 0)
+        if st.get("undetermined"):
+            out.append(f"  KD not determined: Req still rises almost linearly at the top concentration "
+                       f"(fitted KD > 10× highest concentration). {n_pts} points.")
+        else:
+            out.append(f"  KD   = {KD * 1e9:.4g} ± {st['KD_se'] * 1e9:.2g} nM   ({KD:.3e} M)")
+            out.append(f"  Rmax = {Rmax:.4g} ± {st['Rmax_se']:.2g} {unit}    R² = {st['r2']:.3f}    {n_pts} points"
+                       + (f", fitted to the mean of {iso['n_ch']} channels" if iso["n_ch"] > 1 else ""))
+        rc = iso.get("req_ch") or {}
+        if rc:
+            parts = [f"{self.s.labels[c].split(' ')[0]} " +
+                     ("not determined" if v[2].get("undetermined") else f"{v[0] * 1e9:.4g} nM") for c, v in rc.items()]
+            out.append("  Per channel: " + ", ".join(parts))
+            kds = np.array([v[0] for v in rc.values() if not v[2].get("undetermined")])
+            if kds.size > 1:
+                out.append(f"  Mean of channel fits: KD = {kds.mean() * 1e9:.4g} ± {kds.std(ddof=1) * 1e9:.2g} nM (SD), "
+                           f"SEM {kds.std(ddof=1) / np.sqrt(kds.size) * 1e9:.2g} nM")
+        fr = [r["frac"] for r in iso["rows"] if np.isfinite(r["frac"])]
+        if fr and min(fr) < 0.5:
+            low = [str(r["k"] + 1) for r in iso["rows"] if np.isfinite(r["frac"]) and r["frac"] < 0.5]
+            out.append(f"  Injection(s) {', '.join(low)} reached under 50% of equilibrium, so their Req is a long "
+                       "extrapolation (see the isotherm table below).")
+        return out + [""]
 
     # ------------------------------------------------------------------ export
     def _titration_tables(self):
@@ -899,6 +954,10 @@ class KineticsTab(QtWidgets.QWidget):
                       + (", bulk jump per injection" if self.kt_bulk.isChecked() else "")
                       + (", linear drift" if self.kt_drift.isChecked() else "")],
             ["Isotherm report window (s)", num(self.kt_rep.value())],
+            ["KD, Langmuir fit to Req (nM)", (lambda f_: "" if f_ is None else
+                                              ("not determined" if f_[2].get("undetermined")
+                                               else f"{f_[0] * 1e9:.4g} ± {f_[2]['KD_se'] * 1e9:.2g}"))(
+                (iso or {}).get("fits", {}).get("Req"))],
         ])]
         out.append(("Injections", ["#", "Start (min)", "End (min)", "Duration (s)", "Concentration (nM)"],
                     [[k + 1, num(a / 60, 3), num(b / 60, 3), num(b - a, 1), num(c * 1e9)]
@@ -938,6 +997,7 @@ class KineticsTab(QtWidgets.QWidget):
                         ["Channel", "#", "Concentration (nM)", "kobs (1/s)", "kobs SE", "t½ (s)", f"Y0 ({unit})",
                          f"Plateau ({unit})", "Plateau SE", f"Span ({unit})", f"RMS ({unit})"], rows))
         if iso and iso["rows"]:
+            aff_at = len(out)          # the Affinity table goes before the isotherm table
             e = "SD" if iso["n_ch"] > 1 else "SE"
             rows = []
             for r in iso["rows"]:
@@ -955,16 +1015,25 @@ class KineticsTab(QtWidgets.QWidget):
                         + ("standard deviation between channels)" if e == "SD" else "standard error from the noise)"),
                         hdr, rows))
             fr = []
-            names = {"Req": "Langmuir fit to Req", "observed": "Langmuir fit to end of injection"}
-            for key, (KD, Rmax, st) in iso["fits"].items():
+            names = {"Req": "Langmuir fit to Req (main result)", "observed": "Langmuir fit to end of injection"}
+            for key in ("Req", "observed"):
+                if key not in iso["fits"]:
+                    continue
+                KD, Rmax, st = iso["fits"][key]
                 und = st.get("undetermined")
-                fr.append([names.get(key, key), "" if und else num(KD * 1e9), "" if und else num(st["KD_se"] * 1e9),
+                fr.append([names[key], "" if und else num(KD * 1e9), "" if und else num(st["KD_se"] * 1e9),
                            "" if und else num(Rmax), num(st["r2"], 4), "no saturation, KD not determined" if und else "ok"])
+                if key == "Req":
+                    for c, (KDc, Rc, stc) in (iso.get("req_ch") or {}).items():
+                        u = stc.get("undetermined")
+                        fr.append([f"  Req fit, {lab(c)} only", "" if u else num(KDc * 1e9),
+                                   "" if u else num(stc["KD_se"] * 1e9), "" if u else num(Rc), num(stc["r2"], 4),
+                                   "no saturation" if u else "ok"])
             if res is not None:
                 fr.append([f"Kinetic fit ({TITRATION_MODELS[res.get('model', '1:1')]})", num(res["mean"]["KD"] * 1e9),
                            num(res["sd"]["KD"] * 1e9) if len(res["per"]) > 1 else "", num(res["mean"]["Rmax"]), "",
                            "mean ± SD of channels" if len(res["per"]) > 1 else "ok"])
-            out.append(("Affinity", ["Method", "KD (nM)", "± (nM)", f"Rmax ({unit})", "R²", "Note"], fr))
+            out.insert(aff_at, ("Affinity", ["Method", "KD (nM)", "± (nM)", f"Rmax ({unit})", "R²", "Note"], fr))
         return out
 
     def _titration_trace(self):
