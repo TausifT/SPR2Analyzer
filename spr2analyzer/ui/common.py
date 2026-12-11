@@ -5,9 +5,24 @@ import numpy as np
 import pyqtgraph as pg
 from PySide6 import QtCore, QtGui, QtWidgets
 
-pg.setConfigOptions(antialias=True, background="w", foreground="k")
+pg.setConfigOptions(antialias=True)        # colours come from theme.apply_theme
 
-CH_COLORS = ["#1f5fd1", "#d62728", "#2ca02c", "#17a2b8", "#9467bd", "#ff7f0e", "#8c564b", "#e377c2"]
+from .theme import LIGHT_CH as CH_COLORS  # noqa: E402,F401  (old name; colour-blind-safe palette)
+
+
+def swatch_icon(color: str, size: int = 10) -> QtGui.QIcon:
+    """Small rounded colour square used as a legend swatch next to channel toggles."""
+    dpr = 2
+    pm = QtGui.QPixmap(size * dpr, size * dpr)
+    pm.setDevicePixelRatio(dpr)
+    pm.fill(QtCore.Qt.transparent)
+    p = QtGui.QPainter(pm)
+    p.setRenderHint(QtGui.QPainter.Antialiasing)
+    p.setPen(QtCore.Qt.NoPen)
+    p.setBrush(QtGui.QColor(color))
+    p.drawRoundedRect(QtCore.QRectF(0, 0, size, size), 2.5, 2.5)
+    p.end()
+    return QtGui.QIcon(pm)
 
 
 def ch_color(c: int) -> str:
@@ -71,11 +86,12 @@ class EventMarkers:
             return
         for x, lab in zip(xs, labels):
             inj = "INJECTION" in lab.upper()
-            pen = pg.mkPen("#e08a00" if inj else "#999999", width=1, style=QtCore.Qt.DashLine)
+            from .theme import T
+            pen = pg.mkPen(T("warn") if inj else T("ref"), width=1, style=QtCore.Qt.DashLine)
             line = pg.InfiniteLine(pos=x, angle=90, pen=pen, movable=False,
                                    label=(lab[:28] if show_labels else None),
                                    labelOpts={"position": 0.95, "rotateAxis": (1, 0), "anchors": [(0, 0), (0, 0)],
-                                              "color": "#666", "fill": None})
+                                              "color": T("muted"), "fill": None})
             line.setToolTip(lab)
             line.setZValue(-10)
             self.plot.addItem(line, ignoreBounds=True)
@@ -83,7 +99,8 @@ class EventMarkers:
 
     def set_highlight(self, x):
         if self.highlight is None:
-            self.highlight = pg.InfiniteLine(angle=90, pen=pg.mkPen("#ff0000", width=2))
+            from .theme import T
+            self.highlight = pg.InfiniteLine(angle=90, pen=pg.mkPen(T("accent"), width=2))
             self.plot.addItem(self.highlight, ignoreBounds=True)
         if x is None:
             self.highlight.hide()
@@ -108,7 +125,11 @@ class ChannelChecks(QtWidgets.QWidget):
         for i, lab in enumerate(labels):
             b = QtWidgets.QCheckBox(lab)
             b.setChecked(True)
-            b.setStyleSheet(f"QCheckBox {{ color: {ch_color(i)}; font-weight: bold; }}")
+            b.setIcon(swatch_icon(ch_color(i)))
+            b.setObjectName("ChannelCheck")
+            f = b.font()
+            f.setWeight(QtGui.QFont.DemiBold)
+            b.setFont(f)
             b.toggled.connect(self.changed)
             b._ch = i
             self.lay.addWidget(b)
@@ -120,7 +141,7 @@ class ChannelChecks(QtWidgets.QWidget):
 
     def recolor(self):
         for i, b in enumerate(self.boxes):
-            b.setStyleSheet(f"QCheckBox {{ color: {ch_color(i)}; font-weight: bold; }}")
+            b.setIcon(swatch_icon(ch_color(i)))
 
 
 # ------------------------------------------------------------------ clean CSV from the plot menu
@@ -215,26 +236,23 @@ except Exception:  # noqa: BLE001
     pass
 
 
-def save_plot_image(plot: pg.PlotWidget, parent, default_name="plot"):
-    fn, flt = QtWidgets.QFileDialog.getSaveFileName(
-        parent, "Export image", default_name + ".png", "PNG image (*.png);;JPEG image (*.jpg);;SVG vector (*.svg)")
-    if not fn:
-        return
-    import pyqtgraph.exporters as ex
-    item = plot.getPlotItem() if hasattr(plot, "getPlotItem") else plot
-    if fn.lower().endswith(".svg"):
-        e = ex.SVGExporter(item)
-    else:
-        e = ex.ImageExporter(item)
-        e.parameters()["width"] = max(1600, int(item.width() * 2))
-    e.export(fn)
+_IMG_FILTER = "PNG image (*.png);;SVG vector (*.svg);;PDF document (*.pdf);;JPEG image (*.jpg)"
+
+
+def save_plot_image(plot, parent, default_name="plot"):
+    """PNG / SVG / PDF / JPG of one graph."""
+    from .export_helpers import save_image
+    fn, _ = QtWidgets.QFileDialog.getSaveFileName(parent, "Export image", default_name + ".png", _IMG_FILTER)
+    if fn:
+        save_image(plot, fn)
 
 
 def save_widget_image(widget: QtWidgets.QWidget, parent, default_name="plot"):
-    fn, _ = QtWidgets.QFileDialog.getSaveFileName(parent, "Export image", default_name + ".png",
-                                                  "PNG image (*.png);;JPEG image (*.jpg)")
+    """PNG / SVG / PDF / JPG of a group of graphs (or any widget)."""
+    from .export_helpers import save_image
+    fn, _ = QtWidgets.QFileDialog.getSaveFileName(parent, "Export image", default_name + ".png", _IMG_FILTER)
     if fn:
-        widget.grab().save(fn)
+        save_image(widget, fn)
 
 
 def info(parent, text, title="SPR2 Analyzer"):
@@ -283,3 +301,32 @@ def arrays_to_clipboard(header, cols):
     for i in range(n):
         lines.append("\t".join((f"{c[i]:.8g}" if i < len(c) and np.isfinite(c[i]) else "") for c in cols))
     QtWidgets.QApplication.clipboard().setText("\n".join(lines))
+
+
+# ------------------------------------------------------------------ empty-state hint inside a plot
+def plot_hint(plot, text):
+    """Centred hint in an empty plot (removed by ``plot.clear()``).  Returns the item."""
+    from .theme import T
+    pi = plot.getPlotItem() if hasattr(plot, "getPlotItem") else plot
+    it = pg.TextItem(text, color=T("muted"), anchor=(0.5, 0.5))
+    it.setZValue(50)
+    vb = pi.getViewBox()
+    pi.addItem(it, ignoreBounds=True)
+
+    def _place(*_):
+        try:
+            (x0, x1), (y0, y1) = vb.viewRange()
+            it.setPos((x0 + x1) / 2, (y0 + y1) / 2)
+        except Exception:  # noqa: BLE001
+            pass
+    _place()
+    vb.sigRangeChanged.connect(_place)
+    return it
+
+
+def ramp_colors(n, lo=0.0, hi=0.85, name="viridis"):
+    """n colours from a perceptually uniform, colour-blind-safe ramp (low → high)."""
+    cmap = pg.colormap.get(name)
+    if n <= 1:
+        return [cmap.map(lo, mode="qcolor")]
+    return [cmap.map(lo + (hi - lo) * k / (n - 1), mode="qcolor") for k in range(n)]

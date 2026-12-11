@@ -15,7 +15,50 @@ import numpy as np
 import pyqtgraph as pg
 from pyqtgraph import functions as fn
 from pyqtgraph.Point import Point
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
+
+
+def glyph_icon(kind: str, size: int = 16) -> QtGui.QIcon:
+    """Line icons drawn with QPainter (Segoe UI lacks ⟲ ⤢ 📌), in the theme's text colour."""
+    from .theme import T
+    dpr = 2
+    pm = QtGui.QPixmap(size * dpr, size * dpr)
+    pm.setDevicePixelRatio(dpr)
+    pm.fill(QtCore.Qt.transparent)
+    p = QtGui.QPainter(pm)
+    p.setRenderHint(QtGui.QPainter.Antialiasing)
+    pen = QtGui.QPen(QtGui.QColor(T("text")), 1.6)
+    pen.setCapStyle(QtCore.Qt.RoundCap)
+    pen.setJoinStyle(QtCore.Qt.RoundJoin)
+    p.setPen(pen)
+    s, m = size, 3.0
+    c = s / 2
+
+    def arrow(x0, y0, x1, y1, both=True):
+        p.drawLine(QtCore.QPointF(x0, y0), QtCore.QPointF(x1, y1))
+        import math
+        a = math.atan2(y1 - y0, x1 - x0)
+        for (xa, ya, aa) in ((x1, y1, a), (x0, y0, a + math.pi)) if both else ((x1, y1, a),):
+            for d in (2.5, -2.5):
+                p.drawLine(QtCore.QPointF(xa, ya), QtCore.QPointF(xa - 3.5 * math.cos(aa + d / 4),
+                                                                    ya - 3.5 * math.sin(aa + d / 4)))
+    if kind == "back":
+        p.drawArc(QtCore.QRectF(m, m, s - 2 * m, s - 2 * m), 90 * 16, 270 * 16)
+        p.drawLine(QtCore.QPointF(c, m), QtCore.QPointF(c - 3.5, m - 0.5 + 2.5))
+        p.drawLine(QtCore.QPointF(c, m), QtCore.QPointF(c - 3, m - 2.5 + 0.5))
+    elif kind == "fity":
+        arrow(c, m - 0.5, c, s - m + 0.5)
+    elif kind == "fitx":
+        arrow(m - 0.5, c, s - m + 0.5, c)
+    elif kind == "all":
+        arrow(m, s - m, s - m, m)
+        arrow(m, m, s - m, s - m)
+    elif kind == "pin":
+        p.drawLine(QtCore.QPointF(c, c + 1), QtCore.QPointF(c, s - 1.5))
+        p.drawLine(QtCore.QPointF(c - 4.5, c + 1), QtCore.QPointF(c + 4.5, c + 1))
+        p.drawRoundedRect(QtCore.QRectF(c - 2.5, 2, 5, c - 1), 1.2, 1.2)
+    p.end()
+    return QtGui.QIcon(pm)
 
 
 class TimeViewBox(pg.ViewBox):
@@ -206,18 +249,25 @@ class PlotOverlay(QtWidgets.QFrame):
         self.buttons = {}
         for key, txt, tip in self.BTNS:
             b = QtWidgets.QToolButton()
-            b.setText(txt)
+            if key in ("back", "fity", "fitx", "all"):
+                b.setIcon(glyph_icon(key))
+            else:
+                b.setText(txt)
             b.setToolTip(tip)
             b.setFocusPolicy(QtCore.Qt.NoFocus)
             lay.addWidget(b)
             self.buttons[key] = b
         sep = QtWidgets.QFrame()
         sep.setFrameShape(QtWidgets.QFrame.VLine)
-        sep.setStyleSheet("color: #ccc")
+        sep.setObjectName("OverlaySep")
+        from .theme import T
+        pal = sep.palette()
+        pal.setColor(QtGui.QPalette.WindowText, QtGui.QColor(T("border")))
+        sep.setPalette(pal)
         lay.addWidget(sep)
         self.pin = QtWidgets.QToolButton()
         self.pin.setCheckable(True)
-        self.pin.setText("📌")
+        self.pin.setIcon(glyph_icon("pin"))
         self.pin.setFocusPolicy(QtCore.Qt.NoFocus)
         lay.addWidget(self.pin)
         self.buttons["back"].clicked.connect(vb.back)

@@ -10,8 +10,8 @@ from PySide6 import QtCore, QtWidgets
 
 from ..fresnel import (Layer, LayerModel, MATERIALS, default_gold_model, fit_model, material_nk,
                        model_curve)
-from .theme import Section, primary, section_panel
-from .common import FloatEdit, make_plot, save_plot_image, info, error, ch_color
+from .theme import Section, primary, danger, section_panel, series_pen
+from .common import FloatEdit, make_plot, save_plot_image, info, error, ch_color, plot_hint
 
 COLS = ["Layer", "n", "k", "d (nm)", "fit n", "fit k", "fit d"]
 
@@ -73,6 +73,7 @@ class LayerTab(QtWidgets.QWidget):
         self.region = pg.LinearRegionItem(brush=pg.mkBrush(255, 200, 0, 40))
         self.plot.addItem(self.region, ignoreBounds=True)
         self.plot_res = make_plot("Angle (deg)", "Residual", legend=False)
+        plot_hint(self.plot_res, "Residuals appear after Fit")
         self.plot_res.setXLink(self.plot)
         self.plot_track = make_plot("Time (min)", "Fitted value")
         self.plot_track.setVisible(False)
@@ -95,7 +96,7 @@ class LayerTab(QtWidgets.QWidget):
         s_stack.addWidget(self.tbl, 1)
         lb = QtWidgets.QHBoxLayout()
         lb.addWidget(self.btn_add)
-        lb.addWidget(self.btn_del)
+        lb.addWidget(danger(self.btn_del))
         lb.addWidget(self.cmb_mat, 1)
         s_stack.addLayout(lb)
         s_opt = Section("Fit options", "ls_opts")
@@ -296,10 +297,10 @@ class LayerTab(QtWidgets.QWidget):
         if fitted is not None:
             mdl = fitted
             yy = model_curve(mdl, th)
-            self.plot.plot(th, yy, pen=pg.mkPen("k", width=2), name="model")
+            self.plot.plot(th, yy, pen=series_pen("fit"), name="model")
             a, b = self.region.getRegion()
             m = (th >= a) & (th <= b)
-            self.plot_res.plot(th[m], (y - yy)[m], pen=pg.mkPen("#d62728"))
+            self.plot_res.plot(th[m], (y - yy)[m], pen=series_pen("resid"))
 
     def simulate(self):
         try:

@@ -32,18 +32,19 @@ MODEL_EXTRAS = {
 
 def kd_label(model):
     return "K½" if model == "hill" else "KD"
-from .theme import Section, T, primary, pt, section_panel
-from .common import FloatEdit, ch_color, make_plot, save_plot_image, info, error
+from .theme import Section, T, primary, pt, section_panel, series_pen, set_tone
+from .common import FloatEdit, ch_color, make_plot, save_plot_image, info, error, plot_hint, ramp_colors
 
 METHODS = ["Multi-cycle (separate injections)", "Kinetic titration (single-cycle)"]
 
-# one clearly different colour per injection (qualitative palette, readable on light and dark)
-INJ_COLORS = ["#e6194b", "#f58231", "#3cb44b", "#4363d8", "#911eb4", "#00a3a3", "#f032e6", "#9a6324",
-              "#808000", "#000075", "#ff7f7f", "#7f7fff"]
+# injections are coloured along a sequential, colour-blind-safe ramp (viridis 0-0.85), so the
+# concentration order is visible; INJ_N steps before the ramp repeats
+INJ_N = 8
 
 
-def inj_color(k, alpha=None):
-    c = QtGui.QColor(INJ_COLORS[k % len(INJ_COLORS)])
+def inj_color(k, alpha=None, n=None):
+    n = max(2, n or INJ_N)
+    c = QtGui.QColor(ramp_colors(n)[k % n])
     if alpha is not None:
         c.setAlpha(alpha)
     return c
@@ -76,6 +77,9 @@ class KineticsTab(QtWidgets.QWidget):
         self.lbl_method.setObjectName("Hint")
         self.lbl_method.setWordWrap(True)
         s_m.addWidget(self.lbl_method)
+        self.lbl_status = QtWidgets.QLabel("")
+        self.lbl_status.setWordWrap(True)
+        self.lbl_status.setVisible(False)
 
         # ------------------------------------------------- multi-cycle UI
         self.tbl = QtWidgets.QTableWidget(0, 5)
@@ -207,7 +211,7 @@ class KineticsTab(QtWidgets.QWidget):
         fo.addRow("Isotherm report window", self.kt_rep)
         gk = QtWidgets.QGridLayout()
         gk.addWidget(primary(self.kt_btn_fit), 0, 0)
-        gk.addWidget(self.kt_btn_exp, 0, 1)
+        gk.addWidget(primary(self.kt_btn_exp), 0, 1)
         gk.addWidget(self.kt_btn_curves, 1, 0, 1, 2)
         self.s_ktopts.addLayout(gk)
 
@@ -218,6 +222,7 @@ class KineticsTab(QtWidgets.QWidget):
         self.txt.setReadOnly(True)
         self.txt.setMinimumHeight(170)
         s_r = Section("Results", "kin_results")
+        s_r.addWidget(self.lbl_status)
         s_r.addWidget(self.txt)
         gr = QtWidgets.QHBoxLayout()
         gr.addWidget(self.btn_copy)
@@ -231,6 +236,8 @@ class KineticsTab(QtWidgets.QWidget):
         self.plot_aff.getPlotItem().clean_tables = self.isotherm_csv_tables
         self.plot_aff.setLogMode(x=True, y=False)
         self.plot_res = make_plot("Time (min)", "Residual", legend=False)
+        plot_hint(self.plot, "Fit runs on curves sent from Advanced Export")
+        plot_hint(self.plot_aff, "Steady-state affinity appears here after a fit")
         self.plot_res.setXLink(self.plot)
         vs = QtWidgets.QSplitter(QtCore.Qt.Vertical)
         vs.addWidget(self.plot)
@@ -358,15 +365,18 @@ class KineticsTab(QtWidgets.QWidget):
             return self._kt_draw()
         self.plot.clear()
         self.plot.addLegend(offset=(-10, 10), labelTextSize=pt(9))
-        n = max(len(self.curves), 6)
+        if not self.curves:
+            plot_hint(self.plot, "Fit runs on curves sent from Advanced Export")
+            return
+        cols = ramp_colors(len(self.curves))
+        order = np.argsort(np.argsort([c.conc for c in self.curves], kind="stable"))
         for k, c in enumerate(self.curves):
             if not c.include:
                 continue
-            col = pg.intColor(k, hues=n)
-            self.plot.plot(c.t, c.y, pen=pg.mkPen(col, width=1.2), name=f"{c.name} {c.conc:.3g} M")
+            self.plot.plot(c.t, c.y, pen=pg.mkPen(cols[order[k]], width=1.4), name=f"{fmt_molar(c.conc)}  ({c.name})")
         if self.result:
             for c, yf in self.result["fits"]:
-                self.plot.plot(c.t, yf, pen=pg.mkPen(T("plot_fg"), width=1.5, style=QtCore.Qt.DashLine))
+                self.plot.plot(c.t, yf, pen=series_pen("fit"))
 
     def fit(self):
         if not self.curves:
@@ -390,6 +400,15 @@ class KineticsTab(QtWidgets.QWidget):
                  f"Chi² (reduced) = {r['chi2']:.4g}",
                  f"t½ (dissociation) = {np.log(2) / r['kd']:.4g} s"]
         self.txt.setPlainText("\n".join(lines))
+        cs = [c.conc for c in self.curves if c.include and c.conc > 0]
+        if cs and not (min(cs) / 10 <= r["KD"] <= max(cs) * 10):
+            self.lbl_status.setText(f"Fit done, but KD = {r['KD']:.3g} M is far outside the concentration range "
+                                    f"({min(cs):.3g} to {max(cs):.3g} M): treat it with care.")
+            set_tone(self.lbl_status, "warn")
+        else:
+            self.lbl_status.setText(f"Fit done: KD = {r['KD']:.3g} M, reduced chi² = {r['chi2']:.3g}")
+            set_tone(self.lbl_status, "ok")
+        self.lbl_status.setVisible(True)
         self.redraw()
 
     def affinity(self):
@@ -538,7 +557,7 @@ class KineticsTab(QtWidgets.QWidget):
         self.plot.clear()
         self.plot_res.clear()
         self.plot_aff.clear()
-        if self.s is None or not self.s.params or self.sg is None:
+        if self.s is None or not self.s.has_sensorgram or self.sg is None:
             return
         self.plot.addLegend(offset=(-10, 10), labelTextSize=pt(9))
         chans = self.kt_channels()
@@ -550,15 +569,15 @@ class KineticsTab(QtWidgets.QWidget):
         # shaded band, coloured start line and label for every injection; same bands on the residuals
         for k, (a, b, c) in enumerate(sch):
             for pl, labelled in ((self.plot, True), (self.plot_res, False)):
-                reg = pg.LinearRegionItem((a / 60, b / 60), movable=False, brush=pg.mkBrush(inj_color(k, 45)))
+                reg = pg.LinearRegionItem((a / 60, b / 60), movable=False, brush=pg.mkBrush(inj_color(k, 45, len(sch))))
                 for ln in reg.lines:
                     ln.setPen(pg.mkPen(None))
                 reg.setZValue(-20)
                 pl.addItem(reg, ignoreBounds=True)
-                ln = pg.InfiniteLine(a / 60, angle=90, pen=pg.mkPen(inj_color(k), width=1.5, style=QtCore.Qt.DashLine))
+                ln = pg.InfiniteLine(a / 60, angle=90, pen=pg.mkPen(inj_color(k, None, len(sch)), width=1.5, style=QtCore.Qt.DashLine))
                 if labelled:
                     pg.InfLineLabel(ln, f"{k + 1}: {fmt_molar(c)}", position=0.93, anchors=[(0, 0), (0, 0)],
-                                    color=inj_color(k), fill=pg.mkBrush(255, 255, 255, 210))
+                                    color=inj_color(k, None, len(sch)), fill=pg.mkBrush(255, 255, 255, 210))
                 ln.setZValue(-10)
                 pl.addItem(ln, ignoreBounds=True)
         res = self.kt_result
@@ -572,14 +591,14 @@ class KineticsTab(QtWidgets.QWidget):
                 for k, (a, b, c) in enumerate(sch):
                     m = (t >= a) & (t <= b)
                     if m.any():
-                        self.plot.plot(t[m] / 60, y[m], pen=pg.mkPen(inj_color(k), width=1.6),
+                        self.plot.plot(t[m] / 60, y[m], pen=pg.mkPen(inj_color(k, None, len(sch)), width=1.6),
                                        name=f"inj {k + 1}: {fmt_molar(c)}")
             if res is not None and ch in res["per"]:
                 r = res["per"][ch]
-                self.plot.plot(r["t"] / 60, r["fit"], connect="finite", pen=pg.mkPen(T("plot_fg"), width=1.6, style=QtCore.Qt.DashLine),
+                self.plot.plot(r["t"] / 60, r["fit"], connect="finite", pen=series_pen("fit"),
                                name=f"{TITRATION_MODELS[r['model']]} fit" if ch == chans[0] else None)
                 self.plot_res.plot(r["t"] / 60, r["y"] - r["fit"], connect="finite",
-                                   pen=pg.mkPen(ch_color(ch) if multi else T("plot_fg"), width=1))
+                                   pen=pg.mkPen(ch_color(ch), width=1) if multi else series_pen("resid"))
         if res is not None:
             self.plot_res.addItem(pg.InfiniteLine(0, angle=0, pen=pg.mkPen(T("axis"))))
         self._kt_isotherm(data, sch, unit)
@@ -649,7 +668,7 @@ class KineticsTab(QtWidgets.QWidget):
                                       pen=pg.mkPen(T("muted"), width=1)))
         for k, r in enumerate(rows):
             p.plot([r["conc"]], [r["observed"]], pen=None, symbol="s", symbolSize=9, symbolBrush=None,
-                   symbolPen=pg.mkPen(inj_color(r["k"]), width=1.8),
+                   symbolPen=pg.mkPen(inj_color(r["k"], None, len(sch)), width=1.8),
                    name=f"end of injection{tag}" if k == 0 else None)
         res = self.kt_result
         if res is not None and np.isfinite(Req).any():
@@ -658,7 +677,7 @@ class KineticsTab(QtWidgets.QWidget):
                                       beam=0.04, pen=pg.mkPen(T("muted"), width=1)))
             for k, r in enumerate(rows):
                 if np.isfinite(r["Req"]):
-                    p.plot([r["conc"]], [r["Req"]], pen=None, symbol="o", symbolSize=10, symbolBrush=inj_color(r["k"]),
+                    p.plot([r["conc"]], [r["Req"]], pen=None, symbol="o", symbolSize=10, symbolBrush=inj_color(r["k"], None, len(sch)),
                            symbolPen=pg.mkPen(T("plot_fg"), width=0.8),
                            name=f"Req, extrapolated{tag}" if k == 0 else None)
             m = res["mean"]

@@ -13,7 +13,7 @@ from ..session import EXTRA_SERIES
 from .event_lane import CodeLegend, EventLane, EventList
 from .timeplot import make_time_plot
 from .theme import Section, primary, section_panel, set_row_visible
-from .common import (ChannelChecks, Crosshair, FloatEdit, ch_color, make_plot,
+from .common import (ChannelChecks, Crosshair, FloatEdit, ch_color, make_plot, swatch_icon,
                      save_widget_image, info, arrays_to_clipboard)
 
 SERIES = PARAM_NAMES + EXTRA_SERIES + ["PeakMinIntensity-TirIntensity"]
@@ -95,7 +95,7 @@ class SensorgramTab(QtWidgets.QWidget):
         self.btn_csv = QtWidgets.QPushButton("Export data…")
         self.btn_img = QtWidgets.QPushButton("Image…")
         self.btn_copy = QtWidgets.QPushButton("Copy data")
-        self.btn_adv = QtWidgets.QPushButton("Advanced export ▶")
+        self.btn_adv = QtWidgets.QPushButton("Open in Advanced Export ▶")
 
         # ---- collapsible side panel ------------------------------------------
         sec_g = Section("Graphs", "sg_graphs")
@@ -156,10 +156,11 @@ class SensorgramTab(QtWidgets.QWidget):
 
         sec_e = Section("Export", "sg_export")
         g = QtWidgets.QGridLayout()
-        g.addWidget(self.btn_csv, 0, 0)
+        g.addWidget(primary(self.btn_csv), 0, 0)
         g.addWidget(self.btn_img, 0, 1)
         g.addWidget(self.btn_copy, 1, 0)
-        g.addWidget(primary(self.btn_adv), 1, 1)
+        self.btn_adv.setFlat(True)
+        g.addWidget(self.btn_adv, 1, 1)
         sec_e.addLayout(g)
         scroll = section_panel(sec_g, sec_r, sec_t, sec_p, sec_s, sec_o, sec_st, sec_e)
 
@@ -190,12 +191,16 @@ class SensorgramTab(QtWidgets.QWidget):
         side.setObjectName("SideTabs")
         side.addTab(scroll, "Display")
         side.addTab(evw, "Events")
-        side.setMinimumWidth(350)
+        side.setMinimumWidth(380)
         self.side = side
 
         # --- plots
         self.plot1 = make_time_plot("Time (min)", "")
         self.plot2 = make_time_plot("Time (min)", "")
+        self.plot1.setObjectName("sensorgram")
+        self.plot2.setObjectName("sensorgram_2")
+        self.tbl_off.setObjectName("offsets")
+        self.tbl_stats.setObjectName("region_statistics")
         self.plot2.setXLink(self.plot1)
         self.plot2.setVisible(False)
         self.lane = EventLane(hub, [self.plot1, self.plot2], lambda t: (t - self.t_zero) / self.tu())
@@ -214,9 +219,10 @@ class SensorgramTab(QtWidgets.QWidget):
         pl.setContentsMargins(6, 4, 0, 0)
         top = QtWidgets.QHBoxLayout()
         top.addWidget(self.chk_ch, 1)
-        hint = QtWidgets.QLabel("wheel/drag: time · Shift+wheel/drag: Y (pins 📌) · double-click: move cursor")
-        hint.setObjectName("Hint")
-        top.addWidget(hint)
+        nav_tip = ("Mouse wheel / drag: zoom and pan time · Shift + wheel / drag: Y axis (pins the Y range) · "
+                   "double-click: move the cursor · right-click: copy / save data and image")
+        self.plot1.setToolTip(nav_tip)
+        self.plot2.setToolTip(nav_tip)
         pl.addLayout(top)
         pl.addWidget(self.lane)
         pl.setSpacing(0)
@@ -231,7 +237,7 @@ class SensorgramTab(QtWidgets.QWidget):
         sp.addWidget(pw)
         sp.addWidget(side)
         sp.setStretchFactor(0, 1)
-        sp.setSizes([1000, 340])
+        sp.setSizes([1000, 380])
         lay = QtWidgets.QVBoxLayout(self)
         lay.addWidget(sp)
 
@@ -282,6 +288,12 @@ class SensorgramTab(QtWidgets.QWidget):
     def _update_visibility(self, *a):
         """Show controls only when they apply."""
         shown = [self.cmb_p1.currentText()] + ([self.cmb_p2.currentText()] if self.cb_double.isChecked() else [])
+        fa_only = bool(self.s is not None and self.s.fixed_only)
+        # fixed-angle files: only intensity at the preset angle exists, so the Operation list is hidden
+        set_row_visible(self.form_graphs, self.cmb_p1, not fa_only)
+        set_row_visible(self.form_graphs, self.cmb_p2, not fa_only)
+        if fa_only:
+            shown = []
         set_row_visible(self.form_graphs, self.sp_pkgain, "PureKinetics" in shown)
         set_row_visible(self.form_graphs, self.fa_w, "FixedAngleIntensity" in shown)
         set_row_visible(self.form_ref, self.sp_gain, self.cmb_ref.currentIndex() > 0)
@@ -308,6 +320,22 @@ class SensorgramTab(QtWidgets.QWidget):
         self.tbl_off.blockSignals(False)
         self.tbl_off.setFixedHeight(self.tbl_off.horizontalHeader().sizeHint().height() + 24 * s.n_channels + 6)
         self.t_zero = 0.0
+        # the parameter lists hold only what this file can give (fixed angle: FixedAngleIntensity)
+        avail = list(s.available_series()) if s.fixed_only else list(SERIES)
+        for cmb in (self.cmb_p1, self.cmb_p2):
+            cur = cmb.currentText()
+            if [cmb.itemText(i) for i in range(cmb.count())] != avail:
+                cmb.blockSignals(True)
+                cmb.clear()
+                cmb.addItems(avail)
+                cmb.setCurrentText(cur if cur in avail else avail[0])
+                cmb.blockSignals(False)
+        if s.fixed_only:
+            self.cb_double.setChecked(False)
+            self.cmb_p1.setCurrentText("FixedAngleIntensity")
+        elif self.cmb_p1.currentText() == "FixedAngleIntensity" and getattr(self, "_was_fa_only", False):
+            self.cmb_p1.setCurrentText("PeakMinAngle")
+        self._was_fa_only = s.fixed_only
         self._build_pk_gains()
         if s.fixed_angle is None and s.n_scans and 0 in s.params:
             s.fixed_angle = float(np.nanmedian(s.params[0]["SteepestFallAngle"][:5]))
@@ -315,7 +343,8 @@ class SensorgramTab(QtWidgets.QWidget):
         self.sp_fixed.setValue(s.fixed_angle or 0)
         self.sp_fixed.blockSignals(False)
         self._busy = False
-        if s.n_scans:
+        self._update_visibility()
+        if len(s.time_s):
             self.cursor.setPos(s.time_s[0] / self.tu())
         self.redraw()
         self.lane.rebuild()
@@ -341,6 +370,8 @@ class SensorgramTab(QtWidgets.QWidget):
 
     def raw_series(self, name, ch):
         s = self.s
+        if s.fixed_only and name not in s.available_series():
+            name = "FixedAngleIntensity"          # e.g. a saved analysis made on an angular-scan file
         if name == "PeakMinIntensity-TirIntensity":
             return s.series("PeakMinIntensity", ch) - s.series("TirIntensity", ch)
         return s.series(name, ch)
@@ -379,7 +410,7 @@ class SensorgramTab(QtWidgets.QWidget):
 
     # ---------------------------------------------------------------- plot
     def redraw(self):
-        if self.s is None or self._busy or not self.s.params:
+        if self.s is None or self._busy or not self.s.has_sensorgram:
             return
         s = self.s
         tu = self.cmb_time.currentText()
@@ -475,7 +506,15 @@ class SensorgramTab(QtWidgets.QWidget):
         self.pk_spins = []
         for c in range(self.s.n_channels):
             lab = QtWidgets.QLabel(f"G  Ch{c + 1}")
-            lab.setStyleSheet(f"color: {ch_color(c)}; font-weight: 700;")
+            ic = QtWidgets.QLabel()
+            ic.setPixmap(swatch_icon(ch_color(c)).pixmap(10, 10))
+            box = QtWidgets.QWidget()
+            hb = QtWidgets.QHBoxLayout(box)
+            hb.setContentsMargins(0, 0, 0, 0)
+            hb.setSpacing(6)
+            hb.addWidget(ic)
+            hb.addWidget(lab)
+            lab = box
             lab.setToolTip(self.s.labels[c])
             sp = FloatEdit(self.s.pure_gain.get(c, 1.0), -100, 100, 4, 0.01)
             sp.setToolTip(f"{self.s.labels[c]}:  PureKinetics = PeakMinAngle − G × TirAngle")
@@ -545,7 +584,7 @@ class SensorgramTab(QtWidgets.QWidget):
             self.redraw_rescale()
 
     def _fixed_sf(self):
-        if self.s and self.s.params:
+        if self.s and self.s.params and not self.s.fixed_only:
             ch = (self.chk_ch.selected() or [0])[0]
             sf = float(np.nanmedian(self.s.params[ch]["SteepestFallAngle"][:5]))
             self.sp_fixed.setValue(sf)
@@ -606,7 +645,7 @@ class SensorgramTab(QtWidgets.QWidget):
         self.update_stats()
 
     def update_stats(self):
-        if not self.cb_region.isChecked() or self.s is None or not self.s.params:
+        if not self.cb_region.isChecked() or self.s is None or not self.s.has_sensorgram:
             return
         a, b = self.region.getRegion()
         name = self.cmb_p1.currentText()
@@ -632,7 +671,7 @@ class SensorgramTab(QtWidgets.QWidget):
         hdr = [f"Time ({tu})"]
         t0 = (s.time_s - self.t_zero) / self.tu()
         cols = [t0]
-        names = SERIES if all_params else [self.cmb_p1.currentText()] + (
+        names = (self.s.available_series() + (["PeakMinIntensity-TirIntensity"] if self.s.params else [])) if all_params else [self.cmb_p1.currentText()] + (
             [self.cmb_p2.currentText()] if self.cb_double.isChecked() else [])
         for name in names:
             for c in self.visible_channels():
@@ -652,19 +691,20 @@ class SensorgramTab(QtWidgets.QWidget):
         r = QtWidgets.QMessageBox.question(self, "Export", "Export ALL parameters (Yes) or only the displayed graph(s) (No)?")
         allp = r == QtWidgets.QMessageBox.Yes
         hdr, cols = self._export_cols(allp)
-        meta = [f"Source: {self.s.m.path}", f"Reference: {self.cmb_ref.currentText()} gain {self.sp_gain.value()}",
-                "PureKinetics G: " + ", ".join(f"ch{c + 1}={self.s.pure_gain.get(c, 1.0):.4g}" for c in range(self.s.n_channels)),
-                f"Smoothing: {self.sp_smooth.value()}", f"Scaling: {self.cmb_scale.currentText()}"]
+        from .export_all import processing_text
+        vis = ", ".join(self.s.labels[c] for c in self.visible_channels())
+        meta = exporters.meta_header(self.s.m.path, vis, processing_text(self))
+        tbl = [(None, hdr, exporters.cols_to_rows(cols))]
         if fn.lower().endswith(".xlsx"):
             ev = self.s.m.events
-            sheets = {"Sensorgram": (hdr, cols, meta),
-                      "Events": (["Time (s)", "Time (min)", "Comment", "Sample", "Conc", "Unit", "Flow (uL/min)", "Valves"],
-                                 [[e.time_s for e in ev], [e.time_s / 60 for e in ev], [e.comment for e in ev],
-                                  [e.sample for e in ev], [e.concentration for e in ev], [e.conc_unit for e in ev],
-                                  [e.flow_ul_min for e in ev], [e.flow_channels for e in ev]])}
-            exporters.export_xlsx(fn, sheets)
+            sheets = {"Sensorgram": {"meta": meta, "tables": tbl},
+                      "Events": {"meta": meta, "tables": [(None, ["Time (s)", "Time (min)", "Comment", "Sample", "Concentration",
+                                                                  "Unit", "Flow (µL/min)", "Valves"],
+                                                           [[e.time_s, e.time_s / 60, e.comment, e.sample, e.concentration,
+                                                             e.conc_unit, e.flow_ul_min, e.flow_channels] for e in ev])]}}
+            exporters.write_workbook(fn, sheets)
         else:
-            exporters.export_curves_csv(fn, cols, hdr, meta)
+            exporters.write_tables_csv(fn, tbl, meta)
         info(self, f"Saved {fn}")
 
     def copy_data(self):

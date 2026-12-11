@@ -17,7 +17,7 @@ from .. import spr2io
 from .common import ChannelChecks
 
 FORMAT = "SPR2Analyzer analysis"
-VERSION = 1
+VERSION = 2          # 2: Browser page added as first tab, calibration source stored
 EXT = ".spra"
 
 
@@ -238,8 +238,9 @@ def capture(w, light=False):
     st = {"format": FORMAT, "version": VERSION,
           "spr2": os.path.basename(w.s.m.path) if w.s else "",
           "tab": w.tabs.currentIndex(),
+          "calibration": w.s.calibration_source if w.s else None,
           "settings": _settings_state(w.settings),
-          "curves": {"widgets": widgets_state(w.curves)},
+          "curves": {"widgets": widgets_state(w.curves, skip=("cb_cal",))},
           "sensorgram": _sg_state(w.sg),
           "notes": [{"time_s": e.time_s, "comment": e.comment} for e in w.user_notes],
           "export": _exp_state(w.exp),
@@ -265,8 +266,16 @@ def settings_differ(w, st):
 def restore(w, st):
     """Apply a captured state. Returns False if a reprocess with other settings was started first
     (restore is then called again when it finishes)."""
-    if settings_differ(w, st) and not getattr(w, "_settings_restored", False):
-        _settings_apply(w.settings, st["settings"])
+    cal = st.get("calibration")
+    cal_differs = (cal or None) != (w.s.calibration_source or None) and (not cal or os.path.isfile(cal))
+    if (settings_differ(w, st) or cal_differs) and not getattr(w, "_settings_restored", False):
+        if cal_differs:
+            try:
+                w.s.set_calibration(spr2io.read_calibration(cal, w.s.n_channels) if cal else None)
+            except Exception:  # noqa: BLE001
+                pass
+        if st.get("settings"):
+            _settings_apply(w.settings, st["settings"])
         w._settings_restored = True
         w._pending_state = st
         w.settings._apply()           # -> recompute -> _loaded -> restore again
@@ -292,8 +301,11 @@ def restore(w, st):
         _kin_apply(w.kin, st["kinetics"])
     if "sensorgram" in st and "view_s" in st["sensorgram"]:
         _sg_apply_view(w.sg, st["sensorgram"])
-    if 0 <= st.get("tab", -1) < w.tabs.count():
-        w.tabs.setCurrentIndex(st["tab"])
+    tab = st.get("tab", -1)
+    if st.get("version", 1) < 2 and tab >= 0:
+        tab += 1                                  # 1.x files had no Browser page
+    if 0 <= tab < w.tabs.count():
+        w.tabs.setCurrentIndex(tab)
     return True
 
 

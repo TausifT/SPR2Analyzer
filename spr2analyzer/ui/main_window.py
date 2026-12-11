@@ -10,10 +10,14 @@ import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .. import __version__, spr2io
+from ..paths import doc_path, is_frozen
 from ..session import Session
+from .browser_tab import BrowserTab
+from . import export_all as xall
+from . import export_helpers
 from .common import error, info, fmt_time, table_to_clipboard
 from .curves_tab import CurvesTab
-from .theme import THEMES, MOD_KEY, Section, apply_theme, primary, T
+from .theme import THEMES, MOD_KEY, Section, apply_theme, primary, T, app_icon, dark_variant, toolbar_style
 from .event_lane import EventHub, CodeEditor
 from .events_tab import EventsTab
 from .export_tab import ExportTab
@@ -53,6 +57,40 @@ class Loader(QtCore.QThread):
             self.failed.emit(f"{e}\n\n{traceback.format_exc()}")
 
 
+class CacheWorker(QtCore.QThread):
+    """Settings ▸ Populate cache: read every measurement once so it later opens from the cache."""
+    progress = QtCore.Signal(int, int, str)
+    done = QtCore.Signal(int, int)
+
+    def __init__(self, files):
+        super().__init__()
+        self.files = list(files)
+        self._cancel = False
+
+    def cancel(self):
+        self._cancel = True
+
+    def run(self):
+        made = 0
+        for k, fn in enumerate(self.files):
+            if self._cancel:
+                break
+            self.progress.emit(k, len(self.files), os.path.basename(fn))
+            try:
+                if not spr2io.is_cached(fn):
+                    spr2io.open_measurement(fn, None, lambda: self._cancel, True)
+                    made += 1
+            except InterruptedError:
+                break
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
+        self.progress.emit(len(self.files), len(self.files), "")
+        self.done.emit(made, len(self.files))
+
+
+ANALYSIS_TABS = 8          # pages after the Browser that need an open file
+
+
 class MainWindow(QtWidgets.QMainWindow):
     def __init__(self):
         super().__init__()
@@ -68,11 +106,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self._mark_clean_after = False
         self._saved_sig = None
         self._dirty = False
-        self.qs = QtCore.QSettings("SPR2Analyzer", "SPR2Analyzer")
+        self._selftest = False
+        self.qs = make_settings()
         Section._settings = self.qs
 
         self.hub = EventHub(self.qs)
         self.tabs = QtWidgets.QTabWidget()
+        self.browser = BrowserTab(self.qs)
         self.curves = CurvesTab()
         self.sg = SensorgramTab(self.hub)
         self.events = EventsTab(self.hub)
@@ -81,6 +121,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.layer = LayerTab(self.curves)
         self.instr = InstrumentTab(self.hub)
         self.settings = SettingsTab()
+        self.tabs.addTab(self.browser, "Browser")
         self.tabs.addTab(self.curves, "SPR Curves")
         self.tabs.addTab(self.sg, "Sensorgram")
         self.tabs.addTab(self.events, "Events")
@@ -89,16 +130,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self.tabs.addTab(self.layer, "Layer Solver")
         self.tabs.addTab(self.instr, "Temperature && Flow")
         self.tabs.addTab(self.settings, "Settings")
-        self.tabs.setEnabled(False)
+        self._set_analysis_enabled(False)
 
-        self.welcome = QtWidgets.QLabel(
-            "<h2>Open a measurement to begin</h2><p>File ▸ Open (" + MOD_KEY + "+O), the Open button above, "
-            "or drag &amp; drop a BioNavis MP-SPR Navi <b>.spr2</b> file here.</p>")
-        self.welcome.setObjectName("Welcome")
-        self.welcome.setAlignment(QtCore.Qt.AlignCenter)
+        # The Browser page is the landing page (it lists the measurements and has Browse files…), so the
+        # empty state is only shown when the Browser is not available.
         self.stack = QtWidgets.QStackedWidget()
-        self.stack.addWidget(self.welcome)
         self.stack.addWidget(self.tabs)
+        self.stack.setCurrentWidget(self.tabs)
 
         # --- header bar: title, file, quick facts, theme, open
         self.header = QtWidgets.QFrame()
@@ -121,15 +159,6 @@ class MainWindow(QtWidgets.QMainWindow):
             hl.addWidget(c)
             self.chips.append(c)
         hl.addStretch(1)
-        hl.addWidget(QtWidgets.QLabel("Theme"))
-        self.cmb_theme = QtWidgets.QComboBox()
-        self.cmb_theme.addItems(list(THEMES))
-        self.cmb_theme.setCurrentText(T("name"))
-        self.cmb_theme.currentTextChanged.connect(self.set_theme)
-        hl.addWidget(self.cmb_theme)
-        btn_open = primary(QtWidgets.QPushButton("Open…"))
-        btn_open.clicked.connect(self.open_dialog)
-        hl.addWidget(btn_open)
 
         central = QtWidgets.QWidget()
         central.setObjectName("Central")
@@ -149,6 +178,8 @@ class MainWindow(QtWidgets.QMainWindow):
         d1.setObjectName("dock_info")
         d1.setWidget(self.info_tree)
         self.addDockWidget(QtCore.Qt.LeftDockWidgetArea, d1)
+        d1.setVisible(False)                # shown once a file is loaded
+        self.dock_info = d1
 
         self.docks = [d1]
 
@@ -175,15 +206,30 @@ class MainWindow(QtWidgets.QMainWindow):
         a.setShortcut(QtGui.QKeySequence("Ctrl+Shift+S"))
         fm.addAction("&Load analysis…", self.load_project_dialog)
         fm.addSeparator()
-        fm.addAction("Export sensorgram…", lambda: (self.tabs.setCurrentWidget(self.sg), self.sg.export_data()))
-        fm.addAction("Export SPR curves (.dto)…", lambda: (self.tabs.setCurrentWidget(self.curves), self.curves.export_dto()))
-        fm.addAction("Export experiment summary…", self.export_summary)
+        em = fm.addMenu("&Export")
+        a = em.addAction("Export &all… (Excel workbook + CSVs)", self.export_all_dialog)
+        a.setShortcut(QtGui.QKeySequence("Ctrl+E"))
+        em.addSeparator()
+        em.addAction("Sensorgram…", lambda: self._need_file() and (self.tabs.setCurrentWidget(self.sg), self.sg.export_data()))
+        em.addAction("SPR curves (.dto, Winspall)…", lambda: self._need_file() and (self.tabs.setCurrentWidget(self.curves), self.curves.export_dto()))
+        em.addAction("SPR curves (CSV / XLSX)…", lambda: self._need_file() and self.curves.export_csv())
+        em.addAction("Events…", lambda: self._need_file() and self.events.export())
+        em.addAction("Experiment summary (text)…", self.export_summary)
         fm.addSeparator()
         fm.addAction("Clear file cache", self.clear_cache)
         fm.addSeparator()
         a = fm.addAction("E&xit", self.close)
-        a.setShortcut(QtGui.QKeySequence.Quit)
+        a.setShortcut(QtGui.QKeySequence("Ctrl+Q"))
+        edm = mb.addMenu("&Edit")
+        a = edm.addAction("&Copy (selected table cells)", self._copy_focus)
+        a.setShortcut(QtGui.QKeySequence.Copy)
+        a.setShortcutContext(QtCore.Qt.WidgetShortcut)      # tables have their own Ctrl+C
+        edm.addAction("Add &note at time…", lambda: self._need_file() and self._add_event())
+        edm.addAction("Event &codes…", self._edit_codes)
         vm = mb.addMenu("&View")
+        a = vm.addAction("&Zoom to extents", self.zoom_extents)
+        a.setShortcut(QtGui.QKeySequence("Ctrl+0"))
+        vm.addSeparator()
         for d in self.docks:
             vm.addAction(d.toggleViewAction())
         vm.addSeparator()
@@ -201,10 +247,54 @@ class MainWindow(QtWidgets.QMainWindow):
         nxt = tm.addAction("Next theme")
         nxt.setShortcut(QtGui.QKeySequence("Ctrl+T"))
         nxt.triggered.connect(self._next_theme)
+        a = vm.addAction("Toggle &dark", lambda: self.set_theme(dark_variant()))
+        a.setShortcut(QtGui.QKeySequence("Ctrl+Shift+D"))
+        tlm = mb.addMenu("&Tools")
+        tlm.addAction("Select &calibration…", lambda: self._need_file() and self.curves.choose_calibration())
+        tlm.addAction("&Rebuild search index", self.rebuild_index)
+        tlm.addAction("&Populate cache for the Browser folder", self.populate_cache)
+        tlm.addAction("Clear file &cache", self.clear_cache)
+        tlm.addSeparator()
+        a = tlm.addAction("Export &image of this page…", self.export_page_image)
+        a.setShortcut(QtGui.QKeySequence("Ctrl+Shift+E"))
         hm = mb.addMenu("&Help")
-        hm.addAction("About / file format…", self.about)
+        a = hm.addAction("&Handbook", self.open_handbook)
+        a.setShortcut(QtGui.QKeySequence.HelpContents)
+        hm.addSeparator()
+        a = hm.addAction("&About SPR2 Analyzer", self.about)
+        a.setMenuRole(QtGui.QAction.AboutRole)
+        hm.addAction("File format and conversions…", self.about_format)
+
+        # --- main toolbar (TraceKit style)
+        tb = toolbar_style(self.addToolBar("Main"))
+        tb.setObjectName("main_toolbar")
+        sty = self.style()
+        for label, icon, fn, tip in (
+                ("Open", QtWidgets.QStyle.SP_DialogOpenButton, self.open_dialog, "Open a .spr2 file (" + MOD_KEY + "+O)"),
+                ("Save analysis", QtWidgets.QStyle.SP_DialogSaveButton, self.save_project,
+                 "Save the analysis next to the .spr2 file (" + MOD_KEY + "+S)"),
+                ("Export…", QtWidgets.QStyle.SP_FileDialogDetailedView, self.export_all_dialog,
+                 "Export everything to one Excel workbook, optionally CSVs (" + MOD_KEY + "+E)"),
+                ("Image…", QtWidgets.QStyle.SP_DesktopIcon, self.export_page_image,
+                 "Save this page as PNG / SVG / PDF (" + MOD_KEY + "+Shift+E)"),
+                ("Zoom to extents", QtWidgets.QStyle.SP_BrowserReload, self.zoom_extents,
+                 "Show all data in every graph of this page (" + MOD_KEY + "+0)")):
+            act = tb.addAction(sty.standardIcon(icon), label, fn)
+            act.setToolTip(tip)
 
         self.curves.scanSelected.connect(self._scan_selected)
+        self.curves.calibrationRequested.connect(self.select_calibration)
+        self.browser.openRequested.connect(self.open_file)
+        self.browser.browseRequested.connect(self.open_dialog)
+        self.settings.clearCacheRequested.connect(self.clear_cache)
+        self.settings.populateCacheRequested.connect(self.populate_cache)
+        self.settings.rebuildIndexRequested.connect(self.rebuild_index)
+        self.settings.btn_cache_cancel.clicked.connect(self._cancel_cache)
+        self.cache_worker = None
+        self.info_tree.setObjectName("experiment_info")
+        export_helpers.set_meta_provider(self._export_meta, self._export_stem)
+        export_helpers.install_context_menus(self)
+        self.setWindowIcon(app_icon())
         self.sg.sendToExport.connect(lambda: (self.exp.reload(), self.tabs.setCurrentWidget(self.exp)))
         self.exp.sendToKinetics.connect(self._to_kin)
         self.settings.apply.connect(self.recompute)
@@ -282,15 +372,16 @@ class MainWindow(QtWidgets.QMainWindow):
         self.s = s
         m = s.m
         self.setWindowTitle(f"SPR2 Analyzer {__version__} — {os.path.basename(m.path)}")
-        if m.n_scans == 0:
-            msg = "This file contains no angular scans."
-            if m.fixed_angle is not None:
-                msg += " Fixed-angle data was found but is not yet supported."
+        if m.n_scans == 0 and not s.fixed_only and self._opening and not self._selftest:
+            msg = "This file contains no angular scans and no readable fixed-angle data."
             if m.init_raw is not None:
                 msg += " The initial scan and calibration are shown."
             info(self, msg)
         self.stack.setCurrentWidget(self.tabs)
-        self.tabs.setEnabled(True)
+        self._set_analysis_enabled(True)
+        self.dock_info.setVisible(True)
+        if self._opening and self.tabs.currentWidget() is self.browser:
+            self.tabs.setCurrentWidget(self.curves if (m.n_scans or not s.fixed_only) else self.sg)
         self.hub.set_events(m.events)
         self._fill_header()
         for t in (self.curves, self.sg, self.events, self.exp, self.kin, self.layer, self.instr, self.settings):
@@ -313,7 +404,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 except Exception as e:  # noqa: BLE001
                     error(self, f"Could not read the saved analysis {pf}:\n{e}")
         QtCore.QTimer.singleShot(0, lambda: self._after_load(st))
-        dur = s.time_s[-1] if s.n_scans else 0
+        dur = s.time_s[-1] if len(s.time_s) else 0
         self.status_lbl.setText(f"{os.path.basename(m.path)}: {m.n_scans} scans × {m.n_channels} channels, "
                                 f"{len(m.pos) if m.pos is not None else 0} points/scan, duration {fmt_time(dur)}, "
                                 f"{len(m.events)} events")
@@ -339,8 +430,10 @@ class MainWindow(QtWidgets.QMainWindow):
         h = m.header
         sec("Measurement", [(k, v) for k, v in h.items() if not k.startswith("_")] +
             [("file", os.path.basename(m.path)), ("scans", m.n_scans),
-             ("duration", fmt_time(s.time_s[-1]) if m.n_scans else "-"),
-             ("mean scan interval (s)", f"{np.mean(np.diff(s.time_s)):.2f}" if m.n_scans > 1 else "-")])
+             ("duration", fmt_time(s.time_s[-1]) if len(s.time_s) else "-"),
+             ("mean scan interval (s)", f"{np.mean(np.diff(s.time_s)):.2f}" if len(s.time_s) > 1 else "-")] +
+            ([("fixed-angle samples", len(s.time_s))] if s.fixed_only else []) +
+            ([("calibration used", s.calibration_source)] if s.calibration_source else []))
         if m.pos is not None:
             a0 = [s.theta[c][0] for c in range(s.n_channels)]
             a1 = [s.theta[c][-1] for c in range(s.n_channels)]
@@ -366,10 +459,10 @@ class MainWindow(QtWidgets.QMainWindow):
         m = s.m
         self.lbl_file.setText(os.path.basename(m.path))
         self.lbl_file.setToolTip(m.path)
-        dur = s.time_s[-1] if s.n_scans else 0
+        dur = s.time_s[-1] if len(s.time_s) else 0
         n_inj = sum(1 for it in self.hub.items if it["code"].code == "INJ")
         wl = sorted({f"{w:.0f} nm" for w in s.angle_model.wavelengths})
-        facts = [f"{m.n_scans:,} scans", f"{m.n_channels} ch · {', '.join(wl)}", f"⏱ {fmt_time(dur)}",
+        facts = [f"{m.n_scans:,} scans" if not s.fixed_only else f"fixed angle · {len(s.time_s):,} points", f"{m.n_channels} ch · {', '.join(wl)}", f"Duration {fmt_time(dur)}",
                  f"{len(m.events)} events · {n_inj} inj", m.header.get("liquid", "")]
         for c, txt in zip(self.chips, facts):
             c.setText(txt)
@@ -382,15 +475,12 @@ class MainWindow(QtWidgets.QMainWindow):
         app = QtWidgets.QApplication.instance()
         apply_theme(app, name)
         self.qs.setValue("theme", name)
-        self.cmb_theme.blockSignals(True)
-        self.cmb_theme.setCurrentText(name)
-        self.cmb_theme.blockSignals(False)
         if name in self.theme_actions:
             self.theme_actions[name].setChecked(True)
         self.sg.apply_theme()
         self.curves.chk_ch.recolor()
         self.hub.changed.emit()            # re-colours lanes / lists
-        if self.s is not None and self.s.params:
+        if self.s is not None and self.s.has_sensorgram:
             for fn_ in (self.curves.redraw, lambda: self.events.set_session(self.s),
                         lambda: self.instr.set_session(self.s), self.exp.reload, self.exp.redraw_bottom,
                         self.kin.redraw, self.layer.redraw):
@@ -399,6 +489,35 @@ class MainWindow(QtWidgets.QMainWindow):
                 except Exception:
                     traceback.print_exc()
         self.curves.model.layoutChanged.emit()
+
+    # ----------------------------------------------------------- view / tools
+    def _page_plots(self):
+        import pyqtgraph as pg
+        page = self.tabs.currentWidget()
+        return [p for p in page.findChildren(pg.PlotWidget) if p.isVisible() and type(p).__name__ != "EventLane"]
+
+    def zoom_extents(self):
+        for p in self._page_plots():
+            try:
+                p.getPlotItem().enableAutoRange()
+                p.getPlotItem().autoRange()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def export_page_image(self):
+        export_helpers.save_image(self.tabs.currentWidget(), parent=self)
+
+    def _copy_focus(self):
+        w = QtWidgets.QApplication.focusWidget()
+        if isinstance(w, QtWidgets.QAbstractItemView):
+            export_helpers.copy_tables([export_helpers.view_table(w, selection_only=True)], w)
+
+    def open_handbook(self):
+        p = doc_path("docs/MANUAL.md") or doc_path("README.md")
+        if p:
+            QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(p))
+        else:
+            info(self, "The handbook (README.md / docs/MANUAL.md) is not installed with this copy.")
 
     def _next_theme(self):
         names = list(THEMES)
@@ -582,16 +701,138 @@ class MainWindow(QtWidgets.QMainWindow):
         info(self, f"Saved {fn}")
 
     def clear_cache(self):
-        d = os.path.dirname(spr2io.cache_key(__file__))
-        n = 0
-        for f in os.listdir(d):
-            if f.endswith(".npz"):
-                try:
-                    os.remove(os.path.join(d, f))
-                    n += 1
-                except OSError:
-                    pass
-        info(self, f"Removed {n} cached file(s) from {d}")
+        n = spr2io.clear_cache()
+        self.settings.update_cache_info()
+        if not self._selftest:
+            info(self, f"Removed {n} cached file(s).")
+
+    # ------------------------------------------------------------- 2.0: browser, cache, export
+    def _set_analysis_enabled(self, on):
+        for i in range(self.tabs.count()):
+            w = self.tabs.widget(i)
+            if w is not self.browser and w is not self.settings:
+                self.tabs.setTabEnabled(i, on)
+
+    def _need_file(self):
+        if self.s is None:
+            info(self, "Open a measurement first.")
+            return False
+        return True
+
+    def _export_meta(self, widget=None):
+        if self.s is None:
+            from .. import exporters
+            return exporters.meta_header()
+        page = self.tabs.tabText(self.tabs.currentIndex()).replace("&&", "&")
+        return xall._meta(self, f"Page: {page}")
+
+    def _export_stem(self, widget=None):
+        return os.path.splitext(os.path.basename(self.s.m.path))[0] if self.s is not None else "spr2analyzer"
+
+    def export_all_dialog(self):
+        if not self._need_file():
+            return
+        base = os.path.splitext(self.s.m.path)[0]
+        dlg = QtWidgets.QDialog(self)
+        dlg.setWindowTitle("Export all")
+        lay = QtWidgets.QVBoxLayout(dlg)
+        lay.addWidget(QtWidgets.QLabel("One Excel workbook with the sheets:<br><i>" + ", ".join(xall.SHEETS) +
+                                       "</i><br>Data use the current Sensorgram processing (reference, smoothing, "
+                                       "scaling, offsets)."))
+        ed = QtWidgets.QLineEdit(base + "_export.xlsx")
+        b = QtWidgets.QPushButton("…")
+        h = QtWidgets.QHBoxLayout()
+        h.addWidget(ed, 1)
+        h.addWidget(b)
+        lay.addLayout(h)
+        cb = QtWidgets.QCheckBox("Also write one CSV file per sheet (folder next to the workbook)")
+        cb.setChecked(self.qs.value("export_all/csv", "false") in ("true", True))
+        lay.addWidget(cb)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        lay.addWidget(bb)
+        bb.accepted.connect(dlg.accept)
+        bb.rejected.connect(dlg.reject)
+
+        def pick():
+            fn, _ = QtWidgets.QFileDialog.getSaveFileName(dlg, "Export all", ed.text(), "Excel workbook (*.xlsx)")
+            if fn:
+                ed.setText(fn if fn.lower().endswith(".xlsx") else fn + ".xlsx")
+        b.clicked.connect(pick)
+        dlg.resize(620, 10)
+        if not dlg.exec():
+            return
+        fn = ed.text().strip()
+        if not fn.lower().endswith(".xlsx"):
+            fn += ".xlsx"
+        self.qs.setValue("export_all/csv", cb.isChecked())
+        csv_dir = os.path.splitext(fn)[0] + "_csv" if cb.isChecked() else None
+        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
+        try:
+            res = xall.export_all(self, fn, csv_dir)
+        except Exception as e:  # noqa: BLE001
+            QtWidgets.QApplication.restoreOverrideCursor()
+            error(self, f"Export failed:\n{e}")
+            return
+        QtWidgets.QApplication.restoreOverrideCursor()
+        msg = f"Saved {fn}" + (f"\nand {len(res['csv'])} CSV files in {csv_dir}" if csv_dir else "")
+        self.statusBar().showMessage(msg.replace("\n", " "), 10000)
+        info(self, msg)
+
+    def select_calibration(self, fn):
+        """Curves page ▸ Select calibration: reconvert with another calibration ('' = the file's own)."""
+        if self.s is None:
+            return
+        try:
+            cal = spr2io.read_calibration(fn, self.s.n_channels) if fn else None
+        except Exception as e:  # noqa: BLE001
+            error(self, f"Could not read a calibration from {fn}:\n{e}")
+            self.curves.set_session(self.s)
+            return
+        self.s.set_calibration(cal)
+        self.recompute()
+
+    def populate_cache(self, files=None, wait=False):
+        if self.cache_worker is not None and self.cache_worker.isRunning():
+            return
+        files = files if files is not None else self.browser.known_files()
+        if not files:
+            info(self, "No measurements found. Choose a data folder on the Browser page first.")
+            return
+        st = self.settings
+        st.cache_prog.setVisible(True)
+        st.btn_cache_cancel.setVisible(True)
+        st.btn_populate.setEnabled(False)
+        self.cache_worker = CacheWorker(files)
+
+        def prog(k, n, name):
+            st.cache_prog.setMaximum(max(1, n))
+            st.cache_prog.setValue(k)
+            st.cache_prog.setFormat(f"Caching {k}/{n} {name}")
+
+        def done(made, n):
+            st.cache_prog.setVisible(False)
+            st.btn_cache_cancel.setVisible(False)
+            st.btn_populate.setEnabled(True)
+            st.update_cache_info()
+            self.statusBar().showMessage(f"Cache populated: {made} new of {n} file(s)", 8000)
+        self.cache_worker.progress.connect(prog)
+        self.cache_worker.done.connect(done)
+        self.cache_worker.start()
+        if wait:
+            self.cache_worker.wait()
+            QtWidgets.QApplication.processEvents()
+
+    def _cancel_cache(self):
+        if self.cache_worker is not None:
+            self.cache_worker.cancel()
+
+    def rebuild_index(self):
+        if not self.browser.folder():
+            info(self, "Choose a data folder on the Browser page first.")
+            self.tabs.setCurrentWidget(self.browser)
+            return
+        self.browser.rebuild_index()
+        self.tabs.setCurrentWidget(self.browser)
 
     def _add_recent(self, fn):
         r = [x for x in (self.qs.value("recent", []) or []) if x != fn]
@@ -605,6 +846,19 @@ class MainWindow(QtWidgets.QMainWindow):
             self.recent_menu.addAction(fn, lambda f=fn: self.open_file(f))
 
     def about(self):
+        box = QtWidgets.QMessageBox(self)
+        box.setWindowTitle("About SPR2 Analyzer")
+        box.setIconPixmap(app_icon().pixmap(64, 64))
+        box.setTextFormat(QtCore.Qt.RichText)
+        box.setText(f"<h3>SPR2 Analyzer {__version__}</h3>"
+                    "<p>Viewer and analysis software for BioNavis MP-SPR Navi <i>.spr2</i> measurements: "
+                    "browser and search, SPR curves, MP-SPR sensorgrams, advanced export, kinetics and "
+                    "layer fitting, with export of every table and graph.</p>"
+                    f"<p>Python {sys.version.split()[0]} · Qt {QtCore.qVersion()}"
+                    f"{' · standalone build' if is_frozen() else ''}</p>")
+        box.exec()
+
+    def about_format(self):
         info(self, f"""<b>SPR2 Analyzer {__version__}</b><br><br>
 Opens BioNavis MP-SPR Navi <i>.spr2</i> angular-scan files and reproduces the SPR Navi Data Viewer
 analysis: SPR curves, MP-SPR sensorgram parameters (PeakMinAngle, TIR, Peak−TIR, PureKinetics,
@@ -629,9 +883,13 @@ T = gain·(act−offset)/10⁶ °C""")
                 break
 
     def closeEvent(self, e):
-        if not self._maybe_save():
+        if not self._selftest and not self._maybe_save():
             e.ignore()
             return
+        for wk in (self.cache_worker, self.browser.worker):
+            if wk is not None and wk.isRunning():
+                wk.cancel()
+                wk.wait(5000)
         self.qs.setValue("geometry", self.saveGeometry())
         super().closeEvent(e)
 
@@ -656,22 +914,78 @@ class _App(QtWidgets.QApplication):
         return super().event(e)
 
 
+def make_settings():
+    """Per-user settings. SPR2_SETTINGS_INI=<file> keeps them in an ini file (self test, portable use)."""
+    ini = os.environ.get("SPR2_SETTINGS_INI")
+    if ini:
+        return QtCore.QSettings(ini, QtCore.QSettings.IniFormat)
+    return QtCore.QSettings("SPR2Analyzer", "SPR2Analyzer")
+
+
+def _files_from_argv(argv):
+    out = []
+    for a in argv[1:]:
+        if a.startswith("-"):
+            continue
+        p = os.path.abspath(os.path.expanduser(a.strip('"')))
+        if os.path.isfile(p):          # macOS adds "-psn_..." on old systems; only real files count
+            out.append(p)
+    return out
+
+
 def main(argv=None):
-    argv = sys.argv if argv is None else argv
-    app = _App(argv)
+    argv = list(sys.argv if argv is None else argv)
+    if "--version" in argv:
+        _say(f"SPR2 Analyzer {__version__}")
+        return 0
+    selftest = None
+    if "--selftest" in argv:
+        i = argv.index("--selftest")
+        rest = [a for a in argv[i + 1:] if not a.startswith("--")]
+        if len(rest) < 2:
+            _say("usage: --selftest <file.spr2> <output folder>")
+            return 2
+        selftest = (os.path.abspath(rest[0]), os.path.abspath(rest[1]))
+        os.makedirs(selftest[1], exist_ok=True)
+        os.environ.setdefault("SPR2_SETTINGS_INI", os.path.join(selftest[1], "selftest_settings.ini"))
+        argv = argv[:i]
+    if sys.platform.startswith("win"):
+        try:                               # own taskbar icon instead of python's
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("SPR2Analyzer.2")
+        except Exception:  # noqa: BLE001
+            pass
+    app = QtWidgets.QApplication.instance() or _App(argv)
     app.setApplicationName("SPR2 Analyzer")
     app.setApplicationDisplayName("SPR2 Analyzer")
-    qs = QtCore.QSettings("SPR2Analyzer", "SPR2Analyzer")
+    app.setApplicationVersion(__version__)
+    app.setWindowIcon(app_icon())
+    qs = make_settings()
     apply_theme(app, qs.value("theme", "Daylight"))
     w = MainWindow()
-    app.window = w
+    if hasattr(app, "window"):
+        app.window = w
+    if selftest:
+        from .selftest import run_selftest
+        return run_selftest(app, w, *selftest)
     w.show()
-    # macOS adds "-psn_..." when launched from Finder on old systems; only real files count.
-    files = [a for a in argv[1:] if os.path.isfile(a)]
+    files = _files_from_argv(argv)
 
     def open_first():
-        todo = files or app.pending
+        todo = files or getattr(app, "pending", [])
+        w.browser.start()
         if todo:
             w.open_file(todo[-1])
     QtCore.QTimer.singleShot(100, open_first)
     return app.exec()
+
+
+def _say(msg):
+    """Print, also from a windowed (no console) build."""
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None:
+            try:
+                print(msg, file=stream, flush=True)
+                return
+            except Exception:  # noqa: BLE001
+                continue

@@ -97,6 +97,8 @@ class Measurement:
             return self.raw.shape[1]
         if self.init_raw is not None:
             return self.init_raw.shape[0]
+        if isinstance(self.fixed_angle, dict) and "values" in self.fixed_angle:
+            return int(np.asarray(self.fixed_angle["values"]).shape[0])
         return int(self.calib_attrs.get("channels", 0) or 0)
 
     @property
@@ -177,6 +179,16 @@ def read_spr2(path: str, progress: Optional[Callable[[float], None]] = None,
     """Parse an .spr2 file. ``progress`` receives a fraction 0..1."""
     m = Measurement(path=path)
     size = max(os.path.getsize(path), 1)
+    with open(path, "r", encoding="latin-1", newline="") as f:
+        _parse(m, f, size, progress, cancelled)
+    _finish_fixed_angle(m)
+    if progress is not None:
+        progress(1.0)
+    return m
+
+
+def _parse(m: Measurement, lines, size: int = 1, progress=None, cancelled=None) -> None:
+    """Fill ``m`` from an iterable of text lines of an .spr2 file (the whole file or parts of it)."""
     section = None          # header / calibration / init / scan / meta
     sub = None              # current nested element name
     tctrl = None
@@ -192,8 +204,8 @@ def read_spr2(path: str, progress: Optional[Callable[[float], None]] = None,
     done_bytes = 0
     last_report = 0
 
-    with open(path, "r", encoding="latin-1", newline="") as f:
-        for line in f:
+    if True:
+        for line in lines:
             done_bytes += len(line)
             if progress is not None and done_bytes - last_report > 4_000_000:
                 last_report = done_bytes
@@ -205,6 +217,12 @@ def read_spr2(path: str, progress: Optional[Callable[[float], None]] = None,
                 continue
 
             # --- scan data lines are by far the most common: test first
+            if section == "fixed" and m.fixed_angle is not None:
+                if s.startswith("</fixed_angle") or s.startswith("</fa_data"):
+                    section = None
+                else:
+                    m.fixed_angle["lines"].append(s)
+                continue
             if s.startswith("<ch number=") and "start_pos" in s and s.endswith("</ch>"):
                 a = _attrs(s[: s.index(">")])
                 vals = s[s.index(">") + 1: -5]
@@ -372,8 +390,6 @@ def read_spr2(path: str, progress: Optional[Callable[[float], None]] = None,
                             ev.flow_channels = v
                 continue
 
-            if section == "fixed" and m.fixed_angle is not None:
-                m.fixed_angle["lines"].append(s)
 
     # ----------------------------------------------------------- calibration
     if cal_channels:
@@ -481,20 +497,211 @@ def read_spr2(path: str, progress: Optional[Callable[[float], None]] = None,
                 m.meta[key] = np.array([float(v) if v not in ("", None) else np.nan for v in vals])
             except ValueError:
                 m.meta[key] = np.array(vals, dtype=object)
-    if progress is not None:
-        progress(1.0)
+
+
+# ------------------------------------------------------------------ fixed-angle data
+FIXED_MAX_POINTS = 5        # "scans" with fewer points than this are fixed-angle samples
+
+
+_NUM_RE = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
+
+
+def _parse_fixed_lines(lines: list):
+    """Best-effort reader for a <fixed_angle>/<fa_data> block.
+
+    Accepted shapes (one row per time point): records with a time attribute
+    (rtime [ms] / elapsed / time / t [s]) followed by <ch number="c">value</ch> children, or plain
+    numeric rows "time;v_ch0;v_ch1..." (';', ',' or tab separated). Returns (t_s, Y[nch, n]) or None.
+    """
+    rows, cur = [], None
+    for s in lines:
+        if s.startswith("<") and not s.startswith("<ch") and not s.startswith("</"):
+            a = _attrs(s)
+            tkey = next((k for k in ("rtime", "elapsed", "time", "t") if k in a), None)
+            if tkey is not None:
+                try:
+                    t = float(a[tkey]) / (1000.0 if tkey == "rtime" else 1.0)
+                except ValueError:
+                    continue
+                cur = [t, {}]
+                rows.append(cur)
+            continue
+        if s.startswith("<ch") and cur is not None and ">" in s:
+            a = _attrs(s[: s.index(">")])
+            body = s[s.index(">") + 1:].replace("</ch>", "").strip().strip(";")
+            try:
+                cur[1][int(a.get("number", len(cur[1])))] = float(body.split(";")[0])
+            except ValueError:
+                pass
+            continue
+        if not s.startswith("<"):
+            nums = _NUM_RE.findall(s)
+            if len(nums) >= 2:
+                rows.append([float(nums[0]), {i: float(v) for i, v in enumerate(nums[1:])}])
+    rows = [r for r in rows if r[1]]
+    if len(rows) < 2:
+        return None
+    nch = max(max(r[1]) for r in rows) + 1
+    t = np.array([r[0] for r in rows], float)
+    Y = np.full((nch, len(rows)), np.nan)
+    for j, r in enumerate(rows):
+        for c, v in r[1].items():
+            Y[c, j] = v
+    return t, Y
+
+
+def _finish_fixed_angle(m: Measurement) -> None:
+    """Turn fixed-angle data into m.fixed_angle = {time_s, values (nch, n), pos, source}.
+
+    SPR Navi stores fixed-angle samples either as very short "scans" (one stepper position per
+    sample) or in a separate block; both end up in the same structure.  The angular-scan arrays are
+    cleared when the file holds only fixed-angle samples."""
+    fa = m.fixed_angle
+    if m.raw is not None and m.pos is not None and m.pos.size < FIXED_MAX_POINTS:
+        vals = np.nanmean(m.raw, axis=2).T.astype(float)            # (nch, nscan)
+        pos = float(np.nanmean(m.pos))
+        m.fixed_angle = {"time_s": m.time_s.copy(), "values": vals, "pos": pos, "source": "scans"}
+        m.raw = None
+        m.pos = None
+        m.time_s = None
+        m.scan_dir = None
+        return
+    if isinstance(fa, dict) and "lines" in fa and "values" not in fa:
+        r = _parse_fixed_lines(fa["lines"])
+        if r is None:
+            m.fixed_angle = {"lines_count": len(fa["lines"]), "source": "unparsed"}
+        else:
+            pos = None
+            for k in ("pos", "position", "angle_pos", "start_pos"):
+                try:
+                    pos = float(m.header.get(k)) if m.header.get(k) else pos
+                except ValueError:
+                    pass
+            m.fixed_angle = {"time_s": r[0], "values": r[1], "pos": pos, "source": "block"}
+
+
+def fixed_angle_series(m: Measurement, normalize: bool = True):
+    """(t_s, Y[nch, n]) of fixed-angle intensity, calibrated like the scans when possible."""
+    fa = m.fixed_angle
+    if not isinstance(fa, dict) or "values" not in fa:
+        return None
+    Y = np.asarray(fa["values"], float)
+    if normalize and m.calib_counts is not None and fa.get("pos") is not None:
+        cal = m.calibration_on(np.array([fa["pos"]], float))[:, 0]
+        if Y.shape[0] == cal.shape[0] and np.all(cal > 0):
+            Y = Y * (10000.0 / cal)[:, None]
+    return np.asarray(fa["time_s"], float), Y
+
+
+# ------------------------------------------------------------ fast header / summary read
+_HEAD_STOP = ("<scan ", "<scan>", "<fixed_angle", "<fa_data")
+
+
+def _head_lines(f, limit=64_000_000):
+    n = 0
+    for line in f:
+        n += len(line)
+        s = line.lstrip()
+        if s.startswith(_HEAD_STOP) or n > limit:
+            return
+        yield line
+
+
+def read_summary(path: str, tail_bytes: int = 4_000_000) -> Measurement:
+    """Header, calibration, initial scan and events of an .spr2 file without reading the scans.
+
+    Reads the beginning of the file up to the first scan and the end of the file from <meta_data>.
+    Also fills header['_last_time_s'] (time of the last scan, from the tail) and
+    header['_scan_bytes'] (size of the first scan block, used to estimate the number of scans)."""
+    m = Measurement(path=path)
+    size = os.path.getsize(path)
+    with open(path, "r", encoding="latin-1", newline="") as f:
+        _parse(m, _head_lines(f))
+    with open(path, "rb") as fb:
+        span = min(size, tail_bytes)
+        while True:
+            fb.seek(size - span)
+            tail = fb.read(span).decode("latin-1")
+            k = tail.find("<meta_data")
+            if k >= 0 or span >= size or span >= 64_000_000:
+                break
+            span = min(size, span * 4)
+        last_rt = [mm for mm in re.finditer(r'<scan [^>]*rtime="([0-9.eE+-]+)"', tail)]
+        if last_rt:
+            try:
+                m.header["_last_time_s"] = float(last_rt[-1].group(1)) / 1000.0
+            except ValueError:
+                pass
+        if k >= 0:
+            _parse(m, tail[k:].splitlines(True))
+        # size of one scan, to estimate the number of scans
+        fb.seek(0)
+        blk = fb.read(min(size, 8_000_000)).decode("latin-1")
+        a = blk.find("<scan ")
+        b = blk.find("<scan ", a + 6) if a >= 0 else -1
+        if a >= 0 and b > a:
+            m.header["_scan_bytes"] = b - a
+            body = size - a - (len(tail) - k if k >= 0 else 0)
+            m.header["_n_scans_est"] = max(0, int(round(body / (b - a))))
+    _finish_fixed_angle(m)
     return m
+
+
+def read_calibration(path: str, n_channels: Optional[int] = None):
+    """Calibration spectrum from another file, for 'Select calibration'.
+
+    * .spr2: the <calibration> block (instrument calibration at the time of that measurement).
+    * text/CSV: first column stepper position, then one column of counts per channel.
+    Returns dict(counts (nch, n), pos (n,), attrs, prm_sets, source)."""
+    if path.lower().endswith(".spr2"):
+        m = Measurement(path=path)
+        with open(path, "r", encoding="latin-1", newline="") as f:
+            _parse(m, _head_lines(f))
+        if m.calib_counts is None:
+            raise ValueError("No calibration spectrum found in " + os.path.basename(path))
+        return {"counts": m.calib_counts, "pos": m.calib_pos, "attrs": dict(m.calib_attrs),
+                "prm_sets": dict(m.prm_sets), "source": path}
+    rows = []
+    with open(path, "r", encoding="utf-8-sig", errors="replace") as f:
+        for line in f:
+            nums = _NUM_RE.findall(line) if not line.lstrip().startswith("#") else []
+            if len(nums) >= 2 and not re.search(r"[A-Za-df-z]", line):
+                rows.append([float(x) for x in nums])
+    if len(rows) < 10:
+        raise ValueError("Expected columns: stepper position, counts ch1, counts ch2 …")
+    w = min(len(r) for r in rows)
+    a = np.array([r[:w] for r in rows], float)
+    counts = a[:, 1:].T
+    if n_channels and counts.shape[0] == 1 and n_channels > 1:
+        counts = np.repeat(counts, n_channels, axis=0)
+    return {"counts": counts, "pos": a[:, 0], "attrs": {}, "prm_sets": {}, "source": path}
 
 
 # ------------------------------------------------------------------ disk cache
 def _cache_dir() -> str:
-    if sys.platform == "darwin":
-        d = os.path.expanduser("~/Library/Caches/SPR2Analyzer")
-    else:
-        base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
-        d = os.path.join(base, "SPR2Analyzer", "cache")
-    os.makedirs(d, exist_ok=True)
-    return d
+    from .paths import cache_dir
+    return cache_dir()
+
+
+def clear_cache() -> int:
+    """Delete every cached file. Returns the number removed."""
+    d = _cache_dir()
+    n = 0
+    for f in os.listdir(d):
+        if f.endswith(".npz"):
+            try:
+                os.remove(os.path.join(d, f))
+                n += 1
+            except OSError:
+                pass
+    return n
+
+
+def is_cached(path: str) -> bool:
+    try:
+        return os.path.exists(cache_key(path))
+    except OSError:
+        return False
 
 
 def cache_key(path: str) -> str:
@@ -547,6 +754,7 @@ def open_measurement(path: str, progress=None, cancelled=None, use_cache=True) -
     if use_cache:
         m = load_cache(path)
         if m is not None:
+            _finish_fixed_angle(m)
             if progress:
                 progress(1.0)
             return m
