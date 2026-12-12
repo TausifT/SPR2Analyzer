@@ -1,12 +1,14 @@
 """Instrument (temperature / flow) page and Settings page."""
 from __future__ import annotations
 
+import os
+
 import numpy as np
 import pyqtgraph as pg
 from PySide6 import QtCore, QtWidgets
 
 from ..analysis import AnalysisSettings
-from .theme import Section, primary, section_panel
+from .theme import Section, primary, section_panel, series_pen
 from .common import FloatEdit, make_plot, save_widget_image, ch_color
 from .event_lane import EventLane
 from .timeplot import make_time_plot
@@ -19,6 +21,9 @@ class InstrumentTab(QtWidgets.QWidget):
         self.p_temp = make_time_plot("Time (min)", "Temperature (°C)")
         self.p_flow = make_time_plot("Time (min)", "Pump speed (µL/min)")
         self.p_misc = make_time_plot("Time (min)", "")
+        self.p_temp.setObjectName("temperature")
+        self.p_flow.setObjectName("pump_speed")
+        self.p_misc.setObjectName("scan_metadata")
         self.p_flow.setXLink(self.p_temp)
         self.p_misc.setXLink(self.p_temp)
         self.cmb_misc = QtWidgets.QComboBox()
@@ -55,14 +60,16 @@ class InstrumentTab(QtWidgets.QWidget):
         self.p_temp.clear()
         self.p_temp.addLegend(offset=(-10, 10), labelTextSize="9pt")
         T = s.temperatures()
-        cols = {"laser": "#9467bd", "flow": "#1f5fd1", "prism": "#d62728"}
+        from .theme import T as tok
+        pal = tok("ch")
+        cols = {"laser": pal[3], "flow": pal[0], "prism": pal[1]}
         for k, v in T.items():
             nm = k.split()[0]
             style = QtCore.Qt.DashLine if k.endswith("set") else QtCore.Qt.SolidLine
-            self.p_temp.plot(t, v, pen=pg.mkPen(cols.get(nm, "k"), width=1.3, style=style), name=k)
+            self.p_temp.plot(t, v, pen=pg.mkPen(cols.get(nm, tok("plot_fg")), width=1.3, style=style), name=k)
         self.p_flow.clear()
         if "pump_v" in s.m.meta:
-            self.p_flow.plot(t, s.m.meta["pump_v"], pen=pg.mkPen("#2ca02c", width=1.3), stepMode=None)
+            self.p_flow.plot(t, s.m.meta["pump_v"], pen=pg.mkPen(pal[2], width=1.3), stepMode=None)
         self.cmb_misc.blockSignals(True)
         self.cmb_misc.clear()
         for k, v in s.m.meta.items():
@@ -77,12 +84,15 @@ class InstrumentTab(QtWidgets.QWidget):
         if self.s is None or self.cmb_misc.count() == 0:
             return
         k = self.cmb_misc.currentText()
-        self.p_misc.plot(self.s.time_s / 60, self.s.m.meta[k], pen=pg.mkPen("#444", width=1))
+        self.p_misc.plot(self.s.time_s / 60, self.s.m.meta[k], pen=series_pen("ref", dash=False))
         self.p_misc.setLabel("left", k)
 
 
 class SettingsTab(QtWidgets.QWidget):
     apply = QtCore.Signal()
+    clearCacheRequested = QtCore.Signal()
+    populateCacheRequested = QtCore.Signal()
+    rebuildIndexRequested = QtCore.Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -160,9 +170,53 @@ class SettingsTab(QtWidgets.QWidget):
         b.addWidget(self.btn_defaults)
         b.addWidget(self.btn_apply)
         lay.addLayout(b)
+
+        # --- cache and search index (Data Viewer Settings page)
+        g3 = Section("Cache and search index", "set_cache")
+        self.lbl_cache = QtWidgets.QLabel("")
+        self.lbl_cache.setObjectName("Hint")
+        self.lbl_cache.setWordWrap(True)
+        g3.addWidget(self.lbl_cache)
+        self.btn_clear_cache = QtWidgets.QPushButton("Clear cache")
+        self.btn_clear_cache.setToolTip("Delete the cached copies of opened files (the .spr2 files are not touched)")
+        self.btn_populate = QtWidgets.QPushButton("Populate cache")
+        self.btn_populate.setToolTip("Read every measurement of the Browser folder once in the background so "
+                                     "it opens instantly later (can take a long time; can be cancelled)")
+        self.btn_reindex = QtWidgets.QPushButton("Rebuild search index")
+        self.btn_reindex.setToolTip("Re-read the headers and events of every file in the Browser folder; "
+                                    "deleted files disappear from the list")
+        cl = QtWidgets.QHBoxLayout()
+        cl.addWidget(self.btn_clear_cache)
+        cl.addWidget(self.btn_populate)
+        cl.addWidget(self.btn_reindex)
+        cl.addStretch(1)
+        g3.addLayout(cl)
+        self.cache_prog = QtWidgets.QProgressBar()
+        self.cache_prog.setVisible(False)
+        self.btn_cache_cancel = QtWidgets.QPushButton("Cancel")
+        self.btn_cache_cancel.setVisible(False)
+        pl = QtWidgets.QHBoxLayout()
+        pl.addWidget(self.cache_prog, 1)
+        pl.addWidget(self.btn_cache_cancel)
+        g3.addLayout(pl)
+        lay.addWidget(g3)
         lay.addStretch(1)
+        self.btn_clear_cache.clicked.connect(self.clearCacheRequested)
+        self.btn_populate.clicked.connect(self.populateCacheRequested)
+        self.btn_reindex.clicked.connect(self.rebuildIndexRequested)
+        self.update_cache_info()
         self.btn_apply.clicked.connect(self._apply)
         self.btn_defaults.clicked.connect(self._defaults)
+
+    def update_cache_info(self):
+        try:
+            from ..paths import cache_dir
+            d = cache_dir()
+            files = [f for f in os.listdir(d) if f.endswith(".npz")]
+            size = sum(os.path.getsize(os.path.join(d, f)) for f in files)
+            self.lbl_cache.setText(f"Cache folder: {d}<br>{len(files)} cached file(s), {size / 1e6:.0f} MB")
+        except OSError:
+            self.lbl_cache.setText("")
 
     def set_session(self, s):
         self.s = s

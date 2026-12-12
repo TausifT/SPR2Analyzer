@@ -77,10 +77,12 @@ class EventsTab(QtWidgets.QWidget):
     def set_session(self, s):
         self.s = s
         self.plot.clear()
-        if s.n_scans and s.params:
+        if s.has_sensorgram:
             t = s.time_s / 60
+            name = "PeakMinAngle" if s.params else "FixedAngleIntensity"
+            self.plot.setLabel("left", f"{name} ({'deg' if s.params else 'R'})")
             for c in range(s.n_channels):
-                self.plot.plot(t, despike(s.params[c]["PeakMinAngle"], s.bad_mask(c)), pen=pg.mkPen(ch_color(c), width=1))
+                self.plot.plot(t, despike(s.series(name, c), s.bad_mask(c)), pen=pg.mkPen(ch_color(c), width=1))
             self.plot.enableAutoRange()
         self.lane.rebuild()
         self._summary()
@@ -125,8 +127,10 @@ class EventsTab(QtWidgets.QWidget):
                 [it["ev"].flow_ul_min if it["ev"].flow_ul_min is not None else np.nan for it in its],
                 [v.get("Injection Valve", "") for v in vs], [v.get("Inlet Valve", "") for v in vs],
                 [v.get("Outlet Valve", "") for v in vs], [it["ev"].comment for it in its]]
+        meta = exporters.meta_header(self.s.m.path, extra=[f"{len(its)} events"])
+        tbl = [(None, hdr, exporters.cols_to_rows(cols))]
         if fn.lower().endswith(".xlsx"):
-            exporters.export_xlsx(fn, {"Events": (hdr, cols)})
+            exporters.write_workbook(fn, {"Events": {"meta": meta, "tables": tbl}})
         else:
-            exporters.export_curves_csv(fn, cols, hdr)
+            exporters.write_tables_csv(fn, tbl, meta)
         info(self, f"Saved {fn}")

@@ -1,4 +1,4 @@
-# SPR2 Analyzer — Explainer
+# SPR2 Analyzer 2.0 — Explainer
 
 This page explains what SPR2 Analyzer does and how it gets its numbers. For step-by-step instructions, see the [User Manual](MANUAL.md).
 
@@ -8,12 +8,13 @@ A BioNavis MP-SPR Navi instrument records its measurements in `.spr2` files. The
 
 SPR2 Analyzer does all of this in one app, on Windows and macOS:
 
-1. **Reads** the raw `.spr2` file: scans, channels, calibration, events, temperatures and flow.
-2. **Calculates** the same MP-SPR curve parameters as the Data Viewer, for every scan and channel.
-3. **Plots** them over time as a sensorgram, with injection events marked.
-4. **Fits** binding kinetics (1:1 Langmuir, multi-cycle or single-cycle) and steady-state affinity.
-5. **Models** the layer stack with Fresnel optics to get thickness and refractive index.
-6. **Exports** to CSV/Excel, Scrubber2, TraceDrawer and Winspall.
+1. **Finds** measurements: the Browser page indexes a data folder and searches the files' parameters, comments and events.
+2. **Reads** the raw `.spr2` file: scans, channels, calibration, events, temperatures and flow.
+3. **Calculates** the same MP-SPR curve parameters as the Data Viewer, for every scan and channel.
+4. **Plots** them over time as a sensorgram, with injection events marked.
+5. **Fits** binding kinetics (1:1 Langmuir, multi-cycle or single-cycle) and steady-state affinity.
+6. **Models** the layer stack with Fresnel optics to get thickness and refractive index.
+7. **Exports** everything: one Excel workbook with all results (Export all), every table and graph by right-click (clipboard, CSV, XLSX, PNG/SVG/PDF), and Scrubber2, TraceDrawer and Winspall formats.
 
 ## 2. A little SPR background
 
@@ -121,18 +122,30 @@ The layer solver calculates the p-polarised reflectance of a stack of layers. A 
 
 **Fit over time** repeats the fit for every Nth scan, so you can follow a layer's thickness as it grows. Built-in materials are Au, Cr, Ti, water, PBS, air, protein, SiO₂ and polymer, at 532–785 nm. A layer's thickness and index change can be converted to surface mass with de Feijter's formula: Γ = d·Δn / (dn/dc), with dn/dc = 0.185 mL/g.
 
-## 9. How the code is organised
+## 9. Finding files fast: the header-only read
+
+A `.spr2` file stores its header, calibration and init scan at the start, then thousands of scans, then the event list (`<meta_data>`) at the very end. The Browser does not need the scans, so `read_summary()` reads the first part up to the first scan, jumps to the end of the file to read the events, and estimates the number of scans from the file size and the size of one scan. This takes about 0.05 s even for a 270 MB file. The results go into a small JSON index that remembers each file's size and modification time, so a refresh only reads files that are new or changed.
+
+**Select calibration** reuses the same reader: `read_calibration()` takes the calibration block of another `.spr2` file (or a text table) and the reflectance R = value × 10000 / calibration(pos) is recomputed with it.
+
+**Fixed-angle files** have no angular scans. The reader accepts the two layouts the SPR Navi manual describes: scans with only one point per channel, and a separate fixed-angle data block. Either way the values become the *FixedAngleIntensity* series over time; curve parameters such as PeakMinAngle cannot be computed and their lists are hidden.
+
+## 10. How the code is organised
 
 | Module | Role |
 |---|---|
-| `spr2io.py` | Reads `.spr2` files, decodes the format and manages the cache |
+| `spr2io.py` | Reads `.spr2` files (full, header-only summary, calibration, fixed angle), decodes the format and manages the cache |
+| `search_index.py` | The Browser's search index: incremental indexing, Match all / Match any search |
+| `paths.py` | Resource and per-user folders, also inside the standalone exe |
 | `angle.py` | Converts stepper position to angle and gives the prism index |
 | `analysis.py` | MP-SPR parameters, baseline correction, smoothing, noise and spike removal |
 | `session.py` | One loaded measurement, with derived results cached |
 | `events.py` | Event classification rules |
 | `kinetics.py` | Langmuir, titration and steady-state fitting |
 | `fresnel.py` | Multilayer optics and fitting, material table |
-| `exporters.py` | `.dto`, CSV, XLSX, Scrubber2 and TraceDrawer writers |
-| `ui/` | The Qt (PySide6) interface, one file per page |
+| `exporters.py` | `.dto`, CSV, XLSX, Scrubber2 and TraceDrawer writers, metadata headers |
+| `ui/` | The Qt (PySide6) interface, one file per page; `export_all.py` (Export all workbook), `export_helpers.py` (right-click Copy / Save CSV / XLSX / image on every table and graph), `theme.py` (design system), `selftest.py` (smoke test of a build) |
+| `tests/` | pytest tests on synthetic `.spr2` files |
+| `windows/` | PyInstaller spec, `build.bat`, installer and uninstaller |
 
-The app is written in Python and uses numpy, scipy, PySide6 (Qt 6), pyqtgraph and openpyxl.
+The app is written in Python and uses numpy, scipy, PySide6 (Qt 6), pyqtgraph and openpyxl. On Windows it ships as a standalone PyInstaller build (`SPR2 Analyzer.exe`), so no Python installation is needed.

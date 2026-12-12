@@ -12,6 +12,16 @@ from .common import fmt_time
 AXIS_W = 84   # fixed left-axis width so the lane lines up with the plot below it
 
 
+
+def text_on(color) -> str:
+    """Readable label colour on a coloured badge: white, or dark ink when white fails WCAG AA."""
+    from .theme import contrast_ratio
+    name = color.name() if isinstance(color, QtGui.QColor) else str(color)
+    try:
+        return "#ffffff" if contrast_ratio(name, "#ffffff") >= 4.5 else "#1f2933"
+    except Exception:  # noqa: BLE001
+        return "#ffffff"
+
 class EventHub(QtCore.QObject):
     """Shared event state: numbering, codes, filter and selection."""
     changed = QtCore.Signal()            # events or codes or filter changed
@@ -82,8 +92,8 @@ class Badge(pg.TextItem):
 
     def _render(self):
         it = self.item
-        extra = f"&nbsp;<span style='background:#222;'>&nbsp;+{len(self.group)}&nbsp;</span>" if self.group else ""
-        self.setHtml(f"<span style='color:white;font-size:8pt'><b>{it['num']}</b>&nbsp;{it['code'].code}{extra}</span>")
+        extra = f"&nbsp;<span style='background:#222;color:#ffffff;'>&nbsp;+{len(self.group)}&nbsp;</span>" if self.group else ""
+        self.setHtml(f"<span style='color:{text_on(it['code'].color)};font-size:8pt'><b>{it['num']}</b>&nbsp;{it['code'].code}{extra}</span>")
 
     def set_group(self, group):
         if group != self.group:
@@ -303,7 +313,7 @@ class EventPopup(QtWidgets.QFrame):
         prev.clicked.connect(lambda: self._goto(idx - 1))
         nxt.clicked.connect(lambda: self._goto(idx + 1))
         title = QtWidgets.QLabel(
-            f"<span style='background:{c.color};color:white;padding:2px 6px;border-radius:3px'>"
+            f"<span style='background:{c.color};color:{text_on(c.color)};padding:2px 6px;border-radius:3px'>"
             f"<b>#{it['num']} {c.code}</b></span>&nbsp; <b>{c.name}</b>")
         nav.addWidget(title, 1)
         nav.addWidget(prev)
@@ -326,7 +336,7 @@ class EventPopup(QtWidgets.QFrame):
             g.addRow("Valves:", QtWidgets.QLabel("<br>".join(f"{k}: <b>{v}</b>" for k, v in vs.items())))
         raw = QtWidgets.QLabel(e.comment or "(empty)")
         from .theme import MONO_FONT
-        raw.setStyleSheet(f"font-family: {MONO_FONT}, monospace")
+        raw.setFont(QtGui.QFont(MONO_FONT.split(",")[0].strip().strip('"')))
         raw.setObjectName("Hint")
         raw.setWordWrap(True)
         raw.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
@@ -396,7 +406,11 @@ class CodeLegend(QtWidgets.QWidget):
                 continue
             cb = QtWidgets.QCheckBox(f"{c.code}  {c.name} ({n})")
             cb.setChecked(c.code not in self.hub.hidden)
-            cb.setStyleSheet(f"QCheckBox {{ color: {c.color}; font-weight: bold; }}")
+            from .common import swatch_icon
+            cb.setIcon(swatch_icon(c.color))
+            f = cb.font()
+            f.setWeight(QtGui.QFont.DemiBold)
+            cb.setFont(f)
             cb.toggled.connect(lambda on, code=c.code: self.hub.set_hidden(code, not on))
             self.grid.addWidget(cb, k // self.columns, k % self.columns)
             k += 1
@@ -470,7 +484,7 @@ class EventList(QtWidgets.QTableWidget):
                     item.setText(str(v))
                 if k == 1:
                     item.setBackground(QtGui.QColor(c.color))
-                    item.setForeground(QtGui.QColor("white"))
+                    item.setForeground(QtGui.QColor(text_on(c.color)))
                     f = item.font()
                     f.setBold(True)
                     item.setFont(f)
@@ -532,9 +546,14 @@ class CodeEditor(QtWidgets.QDialog):
                                 "Double-click a colour to change it.")
         info.setWordWrap(True)
         add = QtWidgets.QPushButton("Add code")
-        rem = QtWidgets.QPushButton("Remove")
-        up = QtWidgets.QPushButton("▲")
-        dn = QtWidgets.QPushButton("▼")
+        from .theme import danger
+        rem = danger(QtWidgets.QPushButton("Remove"))
+        up = QtWidgets.QToolButton()
+        up.setArrowType(QtCore.Qt.UpArrow)
+        up.setToolTip("Move the rule up (tried earlier)")
+        dn = QtWidgets.QToolButton()
+        dn.setArrowType(QtCore.Qt.DownArrow)
+        dn.setToolTip("Move the rule down")
         rst = QtWidgets.QPushButton("Restore defaults")
         add.clicked.connect(lambda: self._add_row(EventCode("NEW", "New type", "#888888", "MY TEXT"), self.tbl.rowCount() - 1))
         rem.clicked.connect(lambda: self.tbl.removeRow(self.tbl.currentRow()) if self.tbl.rowCount() > 1 else None)
@@ -561,7 +580,7 @@ class CodeEditor(QtWidgets.QDialog):
         self.tbl.setItem(r, 1, QtWidgets.QTableWidgetItem(c.name))
         it = QtWidgets.QTableWidgetItem(c.color)
         it.setBackground(QtGui.QColor(c.color))
-        it.setForeground(QtGui.QColor("white"))
+        it.setForeground(QtGui.QColor(text_on(c.color)))
         it.setFlags(QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsSelectable)
         self.tbl.setItem(r, 2, it)
         self.tbl.setItem(r, 3, QtWidgets.QTableWidgetItem(c.pattern))

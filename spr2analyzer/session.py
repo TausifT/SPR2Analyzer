@@ -5,7 +5,7 @@ import numpy as np
 
 from .angle import AngleModel
 from .analysis import AnalysisSettings, compute_parameters, fixed_angle_intensity, PARAM_NAMES, bad_scan_mask
-from .spr2io import Measurement
+from .spr2io import Measurement, fixed_angle_series
 
 EXTRA_SERIES = ["PureKinetics", "FixedAngleIntensity"]
 
@@ -22,7 +22,48 @@ class Session:
         self.fixed_angle = None                # deg, for FixedAngleIntensity
         self.pure_gain = {}                    # ch -> G for PureKinetics (default 1)
         self._bad = {}
+        self.calibration_source = None         # path of a calibration chosen with 'Select calibration'
+        self._own_calibration = (m.calib_counts, m.calib_pos, dict(m.calib_attrs))
         self.refresh_axes()
+
+    # ------------------------------------------------------------ fixed angle
+    @property
+    def fixed_only(self) -> bool:
+        """True for files that hold fixed-angle samples but no angular scans."""
+        return self.m.n_scans == 0 and self.fa_data() is not None
+
+    def fa_data(self):
+        return fixed_angle_series(self.m, self.normalize)
+
+    @property
+    def has_sensorgram(self) -> bool:
+        return bool(self.params) or self.fixed_only
+
+    def available_series(self) -> list:
+        from .analysis import PARAM_NAMES as _P
+        if self.params:
+            return list(_P) + list(EXTRA_SERIES)
+        return ["FixedAngleIntensity"] if self.fixed_only else []
+
+    # ------------------------------------------------------------ calibration
+    def set_calibration(self, cal: dict | None):
+        """Use another calibration spectrum (dict from spr2io.read_calibration) or None = the file's own."""
+        m = self.m
+        if cal is None:
+            m.calib_counts, m.calib_pos, attrs = self._own_calibration
+            m.calib_attrs = dict(attrs)
+            self.calibration_source = None
+        else:
+            counts = np.asarray(cal["counts"], float)
+            n = m.n_channels or counts.shape[0]
+            if counts.shape[0] < n:
+                counts = np.vstack([counts] + [counts[-1:]] * (n - counts.shape[0]))
+            m.calib_counts = counts[:n]
+            m.calib_pos = np.asarray(cal["pos"], float)
+            m.calib_attrs = dict(cal.get("attrs") or {}, selected_from=cal.get("source", ""))
+            self.calibration_source = cal.get("source")
+        self.refresh_axes()
+        self._bad = {}
 
     # ---------------------------------------------------------------- axes
     def refresh_axes(self):
@@ -45,7 +86,10 @@ class Session:
 
     @property
     def time_s(self):
-        return self.m.time_s if self.m.time_s is not None else np.zeros(0)
+        if self.m.time_s is not None:
+            return self.m.time_s
+        fa = self.fa_data()
+        return fa[0] if fa is not None else np.zeros(0)
 
     def R(self, ch: int) -> np.ndarray:
         """Calibrated reflectance for all scans of channel ch, (nscan, npts) float32."""
@@ -68,6 +112,8 @@ class Session:
     def bad_mask(self, ch: int) -> np.ndarray:
         """Disturbed scans (bubbles, light drops, failed fits) for channel ch."""
         if ch not in self._bad:
+            if ch not in self.params:
+                return np.zeros(len(self.time_s), bool)
             self._bad[ch] = bad_scan_mask(self.params[ch])
         return self._bad[ch]
 
@@ -88,6 +134,11 @@ class Session:
         if name == "PureKinetics":
             p = self.params[ch]
             return p["PeakMinAngle"] - self.pure_gain.get(ch, 1.0) * p["TirAngle"]
+        if name == "FixedAngleIntensity" and self.m.n_scans == 0:
+            fa = self.fa_data()
+            if fa is None:
+                raise KeyError(name)
+            return fa[1][ch]
         if name == "FixedAngleIntensity":
             a = self.fixed_angle
             if a is None:

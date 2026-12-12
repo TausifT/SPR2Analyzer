@@ -119,3 +119,172 @@ def export_tracedrawer_txt(fn: str, curves: list, y_unit="deg"):
                 else:
                     parts.append("\t")
             f.write("\t".join(parts) + "\n")
+
+
+# ===================================================================== generic tables
+# A "table" is (title, header, rows): rows are lists of numbers/strings (None/NaN = empty cell).
+# A "sheet" is {"meta": [str, ...], "tables": [table, ...]}: a short metadata header followed by
+# one or more tables separated by a blank row. Used by every Copy / Save CSV / Save XLSX route and
+# by File > Export > Export all.
+
+def _cell(v):
+    """Value for a spreadsheet cell: numbers stay numbers, NaN/inf/None become empty."""
+    if v is None:
+        return None
+    if isinstance(v, (bool, np.bool_)):
+        return bool(v)
+    if isinstance(v, (np.integer,)):
+        return int(v)
+    if isinstance(v, (float, np.floating)):
+        v = float(v)
+        return v if np.isfinite(v) else None
+    return v if isinstance(v, (int, str)) else str(v)
+
+
+def _text(v):
+    v = _cell(v)
+    if v is None:
+        return ""
+    if isinstance(v, float):
+        return f"{v:.10g}"
+    return str(v)
+
+
+def cols_to_rows(cols) -> list:
+    """Column arrays (may differ in length) -> list of rows."""
+    n = max((len(c) for c in cols), default=0)
+    return [[(c[i] if i < len(c) else None) for c in cols] for i in range(n)]
+
+
+def meta_header(source: str = "", channel: str = "", processing: str = "", extra=None) -> list:
+    """Short metadata block written above exported data."""
+    import time as _time
+    out = []
+    if source:
+        out.append(f"File: {os.path.basename(source)}")
+        out.append(f"Path: {source}")
+    out.append(f"Exported: {_time.strftime('%Y-%m-%d %H:%M:%S')}")
+    try:
+        from . import __version__
+        out.append(f"Software: SPR2 Analyzer {__version__}")
+    except Exception:  # noqa: BLE001
+        pass
+    if channel:
+        out.append(f"Channel: {channel}")
+    if processing:
+        out.append(f"Processing: {processing}")
+    out += [str(x) for x in (extra or [])]
+    return out
+
+
+def as_sheet(table_or_sheet, meta=None) -> dict:
+    if isinstance(table_or_sheet, dict):
+        sh = dict(table_or_sheet)
+        sh.setdefault("meta", meta or [])
+        return sh
+    if isinstance(table_or_sheet, tuple) and len(table_or_sheet) == 3:
+        return {"meta": meta or [], "tables": [table_or_sheet]}
+    return {"meta": meta or [], "tables": list(table_or_sheet)}
+
+
+def tables_to_tsv(tables, meta=None) -> str:
+    """Tab-separated text that pastes straight into Excel."""
+    lines = [f"# {m}" for m in (meta or [])]
+    for i, (title, header, rows) in enumerate(tables):
+        if i or lines:
+            lines.append("")
+        if title:
+            lines.append(str(title))
+        lines.append("\t".join(str(h) for h in header))
+        for r in rows:
+            lines.append("\t".join(_text(v) for v in r))
+    return "\n".join(lines)
+
+
+def write_tables_csv(fn: str, tables, meta=None, sep: str = None) -> str:
+    """CSV (or .txt/.tsv tab-separated). Metadata lines start with '#'."""
+    if sep is None:
+        sep = "\t" if fn.lower().endswith((".txt", ".tsv")) else ","
+    with open(fn, "w", newline="", encoding="utf-8-sig") as f:
+        w = csv.writer(f, delimiter=sep)
+        for m in meta or []:
+            w.writerow([f"# {m}"])
+        for i, (title, header, rows) in enumerate(tables):
+            if i or meta:
+                w.writerow([])
+            if title:
+                w.writerow([title])
+            w.writerow(list(header))
+            for r in rows:
+                w.writerow([_text(v) for v in r])
+    return fn
+
+
+def _safe_sheet_name(name: str, used: set) -> str:
+    bad = '[]:*?/\\'
+    nm = "".join("_" if ch in bad else ch for ch in str(name))[:31] or "Sheet"
+    base, k = nm, 2
+    while nm.lower() in used:
+        suffix = f" ({k})"
+        nm = base[: 31 - len(suffix)] + suffix
+        k += 1
+    used.add(nm.lower())
+    return nm
+
+
+def write_workbook(fn: str, sheets: dict) -> str:
+    """sheets: name -> sheet dict / table / list of tables. Fast write-only openpyxl workbook with a
+    bold header row, frozen panes on single-table sheets and numbers stored as numbers."""
+    from openpyxl import Workbook
+    from openpyxl.cell import WriteOnlyCell
+    from openpyxl.styles import Font
+    wb = Workbook(write_only=True)
+    bold = Font(bold=True)
+    grey = Font(italic=True, color="666666")
+    used = set()
+    for name, spec in sheets.items():
+        sh = as_sheet(spec)
+        ws = wb.create_sheet(_safe_sheet_name(name, used))
+        tables = sh.get("tables", [])
+        r = 0
+        if len(tables) == 1 and tables[0][1]:
+            ws.freeze_panes = f"A{len(sh.get('meta', [])) + (2 if sh.get('meta') else 1) + (1 if tables[0][0] else 0)}"
+        for m in sh.get("meta", []):
+            c = WriteOnlyCell(ws, value=str(m))
+            c.font = grey
+            ws.append([c])
+            r += 1
+        if sh.get("meta"):
+            ws.append([])
+        for i, (title, header, rows) in enumerate(tables):
+            if i:
+                ws.append([])
+            if title:
+                c = WriteOnlyCell(ws, value=str(title))
+                c.font = bold
+                ws.append([c])
+            hdr = []
+            for h in header:
+                c = WriteOnlyCell(ws, value=str(h))
+                c.font = bold
+                hdr.append(c)
+            ws.append(hdr)
+            for row in rows:
+                ws.append([_cell(v) for v in row])
+    if not sheets:
+        wb.create_sheet("Empty")
+    wb.save(fn)
+    return fn
+
+
+def write_sheets_csv_folder(folder: str, sheets: dict, prefix: str = "") -> list:
+    """One CSV per sheet in ``folder``. Returns the file names."""
+    os.makedirs(folder, exist_ok=True)
+    out = []
+    for name, spec in sheets.items():
+        sh = as_sheet(spec)
+        safe = "".join(ch if ch.isalnum() or ch in "-_ " else "_" for ch in name).strip().replace(" ", "_")
+        fn = os.path.join(folder, f"{prefix}{safe}.csv")
+        write_tables_csv(fn, sh.get("tables", []), sh.get("meta"))
+        out.append(fn)
+    return out

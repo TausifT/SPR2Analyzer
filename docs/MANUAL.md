@@ -1,4 +1,4 @@
-# SPR2 Analyzer — User Manual
+# SPR2 Analyzer 2.0 — User Manual
 
 This manual explains how to use every page of SPR2 Analyzer. For what the numbers mean and how they are calculated, see the [Explainer](EXPLAINER.md).
 
@@ -8,6 +8,8 @@ This manual explains how to use every page of SPR2 Analyzer. For what the number
 1. [Installing](#1-installing)
 2. [Opening a measurement](#2-opening-a-measurement)
 3. [The main window](#3-the-main-window)
+3a. [Browser](#3a-browser)
+3b. [Exporting](#3b-exporting)
 4. [SPR Curves](#4-spr-curves)
 5. [Sensorgram](#5-sensorgram)
 6. [Events](#6-events)
@@ -29,10 +31,14 @@ This manual explains how to use every page of SPR2 Analyzer. For what the number
 2. Drag **SPR2 Analyzer** to Applications.
 3. The first time, right-click the app ▸ **Open**.
 
-**Windows:**
-1. Unzip the release.
-2. Double-click `windows\Install.bat`.
-3. Start the app from the Start menu or the desktop shortcut.
+**Windows (standalone, no Python needed):**
+1. Unzip `SPR2Analyzer-2.0.0-win64.zip`.
+2. Double-click `Install.bat`. It copies `SPR2 Analyzer.exe` and its files to `%LOCALAPPDATA%\Programs\SPR2Analyzer`, adds Start menu and desktop shortcuts, links `.spr2` files to the app and adds an entry under Settings ▸ Apps. No admin rights are needed.
+3. Start the app from the Start menu or the desktop shortcut, or double-click a `.spr2` file.
+
+You can also run `SPR2 Analyzer\SPR2 Analyzer.exe` from the unzipped folder without installing. If Windows SmartScreen warns about an unknown publisher (the exe is not code-signed), click **More info ▸ Run anyway**.
+
+**Windows (from source):** double-click `windows\Install.bat` in a source checkout without a built exe. It sets up a private Python environment instead.
 
 The [README](../README.md) covers installing from source and uninstalling.
 
@@ -40,7 +46,8 @@ The [README](../README.md) covers installing from source and uninstalling.
 
 Any of these ways works:
 
-* **File ▸ Open…** (Ctrl+O), or the **Open…** button at the top right.
+* The **Browser** page (the start page): double-click a measurement, or select it and click **Open**. See [Browser](#3a-browser).
+* **File ▸ Open…** (Ctrl+O), the **Open** toolbar button, or **Browse files…** on the Browser page.
 * Drag a `.spr2` file onto the window.
 * Double-click a `.spr2` file in Explorer or Finder, after installing.
 * On macOS, drop a `.spr2` file on the Dock icon.
@@ -62,21 +69,55 @@ A `*` in the title bar means there are unsaved changes. The app asks before clos
 
 ## 3. The main window
 
-* **Header bar:** shows the file name and quick facts (scans, channels, duration, events, injections). It also has the **Theme** chooser and the **Open…** button.
-* **Pages (tabs):** SPR Curves, Sensorgram, Events, Advanced Export, Kinetics, Layer Solver, Temperature & Flow, Settings.
-* **Experiment panel (left):** a tree of the file's metadata: measurement, channels, calibration, hardware info, temperature control and parameter sets.
+* **Menus:** File · Edit · View · Tools · Help.
+  * **File:** Open, Open recent, Reload, Save analysis, Export ▸ (Export all…, Sensorgram, SPR curves, Events, Experiment summary), Exit (Ctrl+Q).
+  * **Edit:** Copy (selected table cells), Add note at time…, Event codes…
+  * **View:** Zoom to extents (Ctrl+0), the Experiment panel, Theme ▸, Toggle dark (Ctrl+Shift+D).
+  * **Tools:** Select calibration…, Rebuild search index, Populate cache for the Browser folder, Clear file cache, Export image of this page (Ctrl+Shift+E).
+  * **Help:** Handbook (F1, this manual), About SPR2 Analyzer (version), File format and conversions.
+* **Toolbar:** Open, Save analysis, Export… (Export all), Image… (the current page as PNG, SVG or PDF), Zoom to extents.
+* **Header bar:** shows the file name and quick facts (scans, channels, duration, events, injections).
+* **Pages (tabs):** Browser, SPR Curves, Sensorgram, Events, Advanced Export, Kinetics, Layer Solver, Temperature & Flow, Settings. The analysis pages are enabled once a file is open.
+* **Experiment panel (left):** appears when a file is open; a tree of the file's metadata: measurement, channels, calibration, hardware info, temperature control and parameter sets.
 * **Status bar (bottom):** a summary of the loaded file.
 * **Sections:** each page's controls are grouped in sections that fold away. Click a section title to collapse or expand it. The app remembers which sections are open.
-* **Themes:** **View ▸ Theme**, or the header chooser, switches between light themes (Daylight, Ocean, Sage, Rose) and dark themes (Midnight, Graphite). **Ctrl+T** moves to the next theme. **Ctrl+Alt+1…6** picks a theme directly.
+* **Themes:** **View ▸ Theme** switches between light themes (Daylight, Ocean, Sage, Rose) and dark themes (Midnight, Graphite). **Ctrl+T** moves to the next theme. **Ctrl+Alt+1…6** picks a theme directly.
 * **View** menu: shows or hides the side panels.
 
 ### Working with graphs
 * **Mouse wheel / drag:** zoom or pan the time axis.
-* **Shift + wheel / drag:** zoom or pan the Y axis. This *pins* Y (📌). Click the pin to return to automatic Y.
-* **↕ button:** fits Y to the data you can see.
+* **Shift + wheel / drag:** zoom or pan the Y axis. This *pins* Y (thumbtack button in the graph's corner toolbar). Click the thumbtack to return to automatic Y.
+* **Corner toolbar:** Back (undo the last zoom), zoom in / out, fit Y to the visible data (vertical arrows), fit time (horizontal arrows), fit all (diagonal arrows).
 * **Double-click:** moves the time cursor to that point.
-* **Right-click:** opens the plot menu (export, axis options). **Export… ▸ CSV table (clean)** writes the graph's curves as labelled column pairs (curve name and axis label), without error-bar and helper columns. On the Kinetics isotherm graph it writes three tidy tables instead: Affinity (KD from Req first, then per channel), the per-injection isotherm points, and the fitted curves on one concentration column in nM.
-* **Image…** saves the graph as PNG, JPEG or SVG. **Copy data** copies the plotted values to the clipboard, ready to paste into Excel.
+* **Right-click:** opens the plot menu. **Copy / save data & image** copies the plotted data (tab-separated), saves it as CSV or XLSX, saves the image as PNG, SVG or PDF, or copies the image. The menu also has the axis options and pyqtgraph's own export. **Export… ▸ CSV table (clean)** writes the graph's curves as labelled column pairs (curve name and axis label), without error-bar and helper columns. On the Kinetics isotherm graph it writes three tidy tables instead: Affinity (KD from Req first, then per channel), the per-injection isotherm points, and the fitted curves on one concentration column in nM.
+* **Image…** saves the graph as PNG, SVG, PDF or JPEG. **Copy data** copies the plotted values to the clipboard, ready to paste into Excel.
+
+## 3a. Browser
+
+The start page, like the Data Viewer's Browser in SPR Navi.
+
+* **Data folder:** `C:\SPR-Navi\Measured Data` when it exists, otherwise the last folder you used. **Folder…** picks another one; **Include subfolders** searches below it. **Refresh** picks up new and changed files; **Cancel** stops indexing.
+* **Search parameters:** File name, User, Liquid / buffer, Measurement type, Test plan, Instrument serial, Date (YYYY-MM-DD), Sample, Comment / event text and Any field. Each field matches when it contains all the words you typed (not case-sensitive). **Match all** lists files that match every filled field, **Match any** files that match at least one. Empty fields are ignored. **Clear** empties the fields.
+* **Results:** file, start time, user, liquid, type and duration. Hover a row to see all its parameters. Click a column title to sort.
+* **Preview:** the init scan of each channel, the sensorgram of fixed-angle files, and the events table (time, comment, sample, concentration).
+* **Open:** double-click a row, or select it and click **Open**. **Browse files…** opens any `.spr2` with the file dialog.
+* Double-click the logo at the top to see the version.
+
+Indexing reads only each file's header and events, about 0.05 s per file even for 270 MB files. The index is kept in `%LOCALAPPDATA%\SPR2Analyzer\search_index.json` (macOS: `~/Library/Application Support/SPR2Analyzer`) and only new or changed files are read again. **Settings ▸ Rebuild search index** reads every file again.
+
+## 3b. Exporting
+
+* **Export all:** **File ▸ Export ▸ Export all…** (Ctrl+E, toolbar **Export…**) writes one Excel workbook with these sheets:
+  * *Info:* file and experiment metadata.
+  * *Events:* every event with time, code, comment, sample, concentration and flow.
+  * *Sensorgram:* every parameter of every channel against time, with the current reference, offsets, t = 0, smoothing, spike removal and scaling.
+  * *SPR curves:* the scans selected on the SPR Curves page (angle, reflectance per channel).
+  * *Kinetics:* the fit results, the curves and the fitted model.
+  * *Layer fit:* the layer model and the measured and model curves.
+  * *Temperature & Flow:* temperatures, pump speed and other scan metadata.
+  Tick the option in the dialog to also write each sheet as a CSV file in a folder.
+* **Any table or graph:** right-click ▸ **Copy** (tab-separated text that pastes into Excel), **Save CSV…**, **Save XLSX…**; graphs also **Save image…** (PNG, SVG, PDF) and **Copy image**. Ctrl+C copies the selected cells of a table. **Copy selection** copies only the selected rows.
+* **Headers:** every exported file starts with a metadata header (file, path, export time, software version, channel, processing), and the column titles carry units, for example `Time (s)` or `PeakMinAngle Ch1 FC1 670nm (deg)`. In CSV files the header lines start with `#`.
 
 ## 4. SPR Curves
 
@@ -90,6 +131,7 @@ This page shows the full SPR curves (reflectance against angle) of the scans you
   * **Compare with scan:** overlays a second scan, which you choose with the slider.
   * **History:** shows the N scans before the selected one.
   * **Show first scan / Show init scan:** overlays the first scan, or the initial wide-range scan. **Full init range** shows the whole range of the initial scan.
+* **Calibration ▸ Select calibration:** tick it and click **Choose…** to use the calibration of another measurement (any `.spr2`, by default from `C:\SPR-Navi\Config\Calib`) or a text table (position, counts per channel). Reflectance and every parameter are recomputed. Untick to return to the file's own calibration. A saved analysis remembers the choice.
 * **Export:**
   * **Export .dto…** writes Winspall-compatible files, one per scan and channel.
   * **Export CSV…** writes CSV or XLSX.
@@ -159,8 +201,9 @@ This page cuts injections out of the sensorgram, corrects their baselines and ex
 
 1. **Source:** pick the channel. **Refresh from sensorgram** picks up any changes you made on the Sensorgram page.
 2. **Cursors:** four cursors mark each injection: **Base s.** (baseline start), **Inj s.** (injection start), **Inj e.** (injection end) and **Tail** (end of dissociation). Drag them on the graph, or type their times.
-   * **Lock cursors to Inj s.** moves all four together.
-   * Double-click an injection event to place the cursors there.
+   * **Lock cursors to injection time** moves all four together when you drag **Inj s. (Base e.)**: set them once, then move the group to the next injection of the same length.
+   * Double-click an injection event row to move **Base e.** (Inj s.) to that injection; with the lock on, the whole group moves.
+   * **Auto zoom / reset zoom** zooms to the cursors and back.
 3. **Injection:** enter a **Name** and a **Concentration** with unit.
 4. **Baseline correction:** *No correction*, *Baseline slope*, *Baseline level*, or *Slope and level*. The correction uses the window from Base s. to Inj s.
 5. Click **>> Add injection**. The injection is added to **Collected injections**.
@@ -175,6 +218,8 @@ This page cuts injections out of the sensorgram, corrects their baselines and ex
 * **Export TraceDrawer…** (text import format)
 * **Export CSV/XLSX…**
 * **Send to Kinetics ▶**
+
+**Collected injections:** click **Edit** to change names, concentrations and times in the table (the curve is cut again), **Delete** removes the selected rows and **Clear all** empties the list.
 
 **Save step table… / Import step table…** saves and reloads the list of injections as JSON, so you can repeat the same analysis on another file.
 
@@ -291,6 +336,13 @@ This page plots the actual and set temperatures of the laser, flow cell and pris
 
 Click **Apply & recompute** to recalculate all parameters with the new settings. **Restore defaults** returns to values that match the BioNavis Data Viewer.
 
+**Cache and search index.** The panel shows how many files are cached and how much disk space the cache uses.
+* **Clear cache** deletes the parameter cache (files open slower once, then they are cached again).
+* **Populate cache** reads every file of the Browser folder in the background, so they open at once later. A progress bar shows how far it is; **Cancel** stops it.
+* **Rebuild search index** reads the header of every file of the Browser folder again.
+
+**Fixed-angle measurements.** Files recorded at a fixed angle have no SPR curves. They open on the Sensorgram page with *FixedAngleIntensity*; the parameter (Operations) lists are hidden, while reference channel, Ch offsets, smoothing, events and all exports work.
+
 ## 12. Typical workflows
 
 **Quick look at a binding experiment**
@@ -324,10 +376,12 @@ Click **Apply & recompute** to recalculate all parameters with the new settings.
 | Saved analyses | `.spra` (JSON, next to the `.spr2`) |
 | Kinetic titration | Excel `.xlsx` (Summary, Isotherm, Sensorgram) or two CSV files |
 | Titration, one curve per injection | Excel `.xlsx`, CSV, TraceDrawer text, Scrubber2 text |
-| Graphs | PNG, JPEG, SVG |
+| Graphs | PNG, SVG, PDF, JPEG |
+| Export all | Excel `.xlsx` with 7 sheets, optional CSV folder |
+| Any table or graph (right-click) | Clipboard (tab-separated), CSV, XLSX, image |
 
 **Cache and settings**
-* **Windows:** cache in `%LOCALAPPDATA%\SPR2Analyzer\cache`; settings in the registry under `HKCU\Software\SPR2Analyzer`.
+* **Windows:** cache in `%LOCALAPPDATA%\SPR2Analyzer\cache`; search index in `%LOCALAPPDATA%\SPR2Analyzer\search_index.json`; the installed app in `%LOCALAPPDATA%\Programs\SPR2Analyzer`; settings in the registry under `HKCU\Software\SPR2Analyzer`.
 * **macOS:** cache in `~/Library/Caches/SPR2Analyzer`; settings in `~/Library/Preferences/com.spr2analyzer.SPR2Analyzer.plist`.
 
 ## 14. Troubleshooting
@@ -340,5 +394,8 @@ Click **Apply & recompute** to recalculate all parameters with the new settings.
 | Package installation failed | Check the internet connection and run the installer again. It starts over cleanly. |
 | Numbers differ slightly from the Data Viewer | On **Settings**, click **Restore defaults**, then **Apply & recompute**. |
 | A saved analysis doesn't come back | The `.spra` must sit next to the `.spr2` and have the same name. Otherwise use **File ▸ Load analysis…**. |
-| Graph Y stuck after zooming | Y is pinned (📌). Click the pin or the ↕ button. |
+| Graph Y stuck after zooming | Y is pinned (thumbtack). Click the thumbtack, the fit-Y button, or View ▸ Zoom to extents (Ctrl+0). |
+| A file is missing in the Browser | Click **Refresh**, check **Include subfolders**, or use **Settings ▸ Rebuild search index**. Online-only cloud files are skipped until they are downloaded. |
+| Windows SmartScreen blocks the exe | The exe is not code-signed. Click **More info ▸ Run anyway**, or install from the zip with `Install.bat`. |
+| Check that an installed copy works | Run `"SPR2 Analyzer.exe" --selftest <file.spr2> <folder>` and read `<folder>\selftest.log`. |
 | Something looks wrong after an update | **File ▸ Clear file cache**, then open the file again. |

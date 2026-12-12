@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <title>SPR2 Analyzer</title>
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1e40af"/>
+      <stop offset="0.55" stop-color="#2563eb"/>
+      <stop offset="1" stop-color="#0e7490"/>
+    </linearGradient>
+    <linearGradient id="prism" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.04"/>
+    </linearGradient>
+    <linearGradient id="fill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.00"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.18"/>
+    </linearGradient>
+  </defs>
+  <!-- tile -->
+  <rect x="8" y="8" width="240" height="240" rx="52" fill="url(#tile)"/>
+  <rect x="8.75" y="8.75" width="238.5" height="238.5" rx="51.25" fill="none" stroke="#ffffff" stroke-opacity="0.18" stroke-width="1.5"/>
+  <!-- prism (inverted triangle, Kretschmann geometry) -->
+  <path d="M40 206 L216 206 L128 120 Z" fill="url(#prism)"/>
+  <!-- sensor surface (thin gold film on the prism base) -->
+  <rect x="40" y="200" width="176" height="8" rx="3" fill="#fbbf24" fill-opacity="0.9"/>
+  <!-- faint grid -->
+  <g stroke="#ffffff" stroke-opacity="0.14" stroke-width="2">
+    <line x1="40" y1="64" x2="216" y2="64"/>
+    <line x1="40" y1="112" x2="216" y2="112"/>
+    <line x1="40" y1="160" x2="216" y2="160"/>
+  </g>
+  <!-- area under the reflectance dip -->
+  <path d="M36 70 C 92 68, 112 70, 124 98 C 134 124, 138 166, 152 166 C 168 166, 176 118, 222 98 L222 200 L36 200 Z" fill="url(#fill)"/>
+  <!-- reflectance dip curve -->
+  <path d="M36 70 C 92 68, 112 70, 124 98 C 134 124, 138 166, 152 166 C 168 166, 176 118, 222 98"
+        fill="none" stroke="#ffffff" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- minimum marker -->
+  <circle cx="151" cy="166" r="13" fill="#fbbf24" stroke="#ffffff" stroke-width="5"/>
+</svg>

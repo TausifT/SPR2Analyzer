@@ -1,7 +1,21 @@
-# Build output (download the app from the GitHub Releases page instead)
+# build output
 /build/
 /dist/
+/.buildenv/
+windows/packaging/_version_info.txt
 mac/packaging/*.icns
+
+# Python
 __pycache__/
 *.pyc
+.pytest_cache/
+
+# measurement data, saved analyses and viewer caches
+*.spr2
+*.spra
+*.bin
+cache/
+
+# OS
 .DS_Store
+Thumbs.db

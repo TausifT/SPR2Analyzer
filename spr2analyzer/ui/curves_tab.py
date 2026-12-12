@@ -8,7 +8,7 @@ import pyqtgraph as pg
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .. import exporters
-from .theme import MOD_KEY, Section, primary, pt, section_panel
+from .theme import MOD_KEY, Section, T, primary, pt, section_panel
 from .common import (ChannelChecks, Crosshair, ch_color, lighter, make_plot, save_plot_image, info,
                      arrays_to_clipboard)
 
@@ -75,6 +75,7 @@ class ScanModel(QtCore.QAbstractTableModel):
 
 class CurvesTab(QtWidgets.QWidget):
     scanSelected = QtCore.Signal(int)
+    calibrationRequested = QtCore.Signal(str)      # path of another calibration, "" = file's own
 
     MARKERS = [("PeakMinAngle", "PeakMinIntensity", "o", "Peak min"),
                ("TirAngle", "TirIntensity", "t", "TIR"),
@@ -143,6 +144,21 @@ class CurvesTab(QtWidgets.QWidget):
         self.btn_csv.clicked.connect(self.export_csv)
         self.btn_img.clicked.connect(lambda: save_plot_image(self.plot, self, "spr_curves"))
         self.btn_copy.clicked.connect(self.copy_data)
+        self.plot.setObjectName("spr_curves")
+        self.table.setObjectName("scan_list")
+
+        # "Select calibration": use the calibration of another measurement / calibration file
+        self.cb_cal = QtWidgets.QCheckBox("Select calibration")
+        self.cb_cal.setToolTip("Convert to reflectance with the calibration spectrum of another .spr2 file or a "
+                               "calibration text file (position, counts per channel), e.g. after the instrument "
+                               "was re-calibrated")
+        self.btn_cal = QtWidgets.QPushButton("Choose…")
+        self.btn_cal.setEnabled(False)
+        self.lbl_cal = QtWidgets.QLabel("Using the file's own calibration")
+        self.lbl_cal.setObjectName("Hint")
+        self.lbl_cal.setWordWrap(True)
+        self.cb_cal.toggled.connect(self._cal_toggled)
+        self.btn_cal.clicked.connect(self.choose_calibration)
 
         s_scans = Section("Scans", "cv_scans")
         hint = QtWidgets.QLabel(f"{MOD_KEY}/Shift-click to select several")
@@ -160,14 +176,20 @@ class CurvesTab(QtWidgets.QWidget):
         g.addWidget(self.cb_init, 3, 0)
         g.addWidget(self.cb_fullinit, 3, 1)
         s_cmp.addLayout(g)
+        s_cal = Section("Calibration", "cv_calib")
+        cl = QtWidgets.QHBoxLayout()
+        cl.addWidget(self.cb_cal, 1)
+        cl.addWidget(self.btn_cal)
+        s_cal.addLayout(cl)
+        s_cal.addWidget(self.lbl_cal)
         s_exp = Section("Export", "cv_export")
         bl = QtWidgets.QGridLayout()
-        bl.addWidget(self.btn_dto, 0, 0)
-        bl.addWidget(self.btn_csv, 0, 1)
-        bl.addWidget(self.btn_img, 1, 0)
-        bl.addWidget(self.btn_copy, 1, 1)
+        bl.addWidget(primary(self.btn_dto), 0, 0, 1, 3)
+        bl.addWidget(self.btn_csv, 1, 0)
+        bl.addWidget(self.btn_img, 1, 1)
+        bl.addWidget(self.btn_copy, 1, 2)
         s_exp.addLayout(bl)
-        left = section_panel(s_scans, s_cmp, s_exp, stretch=False)
+        left = section_panel(s_scans, s_cmp, s_cal, s_exp, stretch=False)
 
         right = QtWidgets.QWidget()
         rl = QtWidgets.QVBoxLayout(right)
@@ -191,7 +213,7 @@ class CurvesTab(QtWidgets.QWidget):
         sp.addWidget(left)
         sp.addWidget(right)
         sp.setStretchFactor(1, 1)
-        left.setMinimumWidth(320)
+        left.setMinimumWidth(360)
         sp.setSizes([340, 900])
         lay = QtWidgets.QVBoxLayout(self)
         lay.addWidget(sp)
@@ -199,6 +221,12 @@ class CurvesTab(QtWidgets.QWidget):
     # ------------------------------------------------------------------ data
     def set_session(self, s):
         self.s = s
+        self.cb_cal.blockSignals(True)
+        self.cb_cal.setChecked(bool(s.calibration_source))
+        self.cb_cal.blockSignals(False)
+        self.btn_cal.setEnabled(bool(s.calibration_source))
+        self.lbl_cal.setText(f"Calibration from {os.path.basename(s.calibration_source)}" if s.calibration_source
+                             else "Using the file's own calibration")
         self.model.set_session(s)
         self.table.selectionModel().selectionChanged.connect(self._sel_changed)
         self.chk_ch.set_channels(s.labels)
@@ -214,6 +242,31 @@ class CurvesTab(QtWidgets.QWidget):
         self.model.set_session(self.s)
         self.table.selectionModel().selectionChanged.connect(self._sel_changed)
         self.redraw()
+
+    def _cal_toggled(self, on):
+        self.btn_cal.setEnabled(on)
+        if on:
+            if not self.choose_calibration():
+                self.cb_cal.blockSignals(True)
+                self.cb_cal.setChecked(False)
+                self.cb_cal.blockSignals(False)
+                self.btn_cal.setEnabled(False)
+        elif self.s is not None and self.s.calibration_source:
+            self.calibrationRequested.emit("")
+
+    def choose_calibration(self):
+        if self.s is None:
+            return False
+        d = os.path.dirname(self.s.calibration_source or self.s.m.path)
+        if os.path.isdir(r"C:\SPR-Navi\Config\Calib") and not self.s.calibration_source:
+            d = r"C:\SPR-Navi\Config\Calib"
+        fn, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self, "Select calibration", d,
+            "Measurement or calibration file (*.spr2 *.txt *.csv *.dat *.cal);;All files (*)")
+        if not fn:
+            return False
+        self.calibrationRequested.emit(fn)
+        return True
 
     def selected_scans(self):
         rows = sorted({i.row() for i in self.table.selectionModel().selectedRows()})
@@ -334,7 +387,7 @@ class CurvesTab(QtWidgets.QWidget):
                         else:
                             xx, yv = self._curve(scan, c)
                             yy = float(np.interp(a, xx, yv))
-                        p.plot([a], [yy], pen=None, symbol=sym, symbolBrush=col, symbolPen="k", symbolSize=9)
+                        p.plot([a], [yy], pen=None, symbol=sym, symbolBrush=col, symbolPen=T("plot_bg"), symbolSize=9)
                     info_lines.append(
                         f"<span style='color:{col}'><b>{s.labels[c]}</b></span> "
                         f"PeakMin {pr['PeakMinAngle']:.4f}° ({pr['PeakMinIntensity']:.4f}) · "
@@ -393,11 +446,13 @@ class CurvesTab(QtWidgets.QWidget):
 
     def _wide(self):
         cols, hdr = [], []
+        xn = "angle (deg)" if self.cmb_x.currentIndex() == 0 else "stepper position (steps)"
+        yn = ["reflectance", "raw file value", "calibration counts", "dR/dθ (1/deg)"][self.cmb_y.currentIndex()]
         for sc in self._scans_for_export():
             for c in self.chk_ch.selected():
                 x, y = self._curve(sc, c)
-                tag = "init" if sc < 0 else f"scan{sc}"
-                hdr += [f"{tag}_ch{c + 1}_x", f"{tag}_ch{c + 1}_y"]
+                tag = "Init scan" if sc < 0 else f"Scan {sc} (t={self.s.time_s[sc] / 60:.2f} min)"
+                hdr += [f"{tag} ch{c + 1} {xn}", f"{tag} ch{c + 1} {yn}"]
                 cols += [np.asarray(x, float), np.asarray(y, float)]
         return hdr, cols
 
@@ -411,10 +466,16 @@ class CurvesTab(QtWidgets.QWidget):
             return
         hdr, cols = self._wide()
         if fn.lower().endswith(".xlsx"):
-            exporters.export_xlsx(fn, {"SPR curves": (hdr, cols)})
+            exporters.write_workbook(fn, {"SPR curves": {"meta": self._meta(), "tables": [
+                (None, hdr, exporters.cols_to_rows(cols))]}})
         else:
-            exporters.export_curves_csv(fn, cols, hdr, [f"Source: {self.s.m.path}"])
+            exporters.write_tables_csv(fn, [(None, hdr, exporters.cols_to_rows(cols))], self._meta())
         info(self, f"Saved {fn}")
+
+    def _meta(self):
+        cal = self.s.calibration_source or "file's own calibration"
+        return exporters.meta_header(self.s.m.path, ", ".join(self.s.labels[c] for c in self.chk_ch.selected()),
+                                     f"calibration: {cal}; normalised: {self.s.normalize}")
 
     def copy_data(self):
         hdr, cols = self._wide()

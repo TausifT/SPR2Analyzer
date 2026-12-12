@@ -12,13 +12,19 @@ from PySide6 import QtCore, QtWidgets
 from .. import exporters
 from ..analysis import baseline_correct
 from ..kinetics import conc_to_molar, UNIT_FACTORS
-from .theme import Section, primary, section_panel
-from .common import FloatEdit, make_plot, save_plot_image, info, error, ch_color
+from .theme import Section, primary, danger, section_panel, series_pen
+from .common import FloatEdit, make_plot, save_plot_image, info, error, ch_color, plot_hint, ramp_colors
 from .event_lane import EventLane
 from .timeplot import make_time_plot
 
 CURSOR_NAMES = ["Base s.", "Inj s.", "Inj e.", "Tail"]
-CURSOR_COLORS = ["#2a9d8f", "#e76f51", "#e76f51", "#264653"]
+CURSOR_TOKENS = [("ref", False), ("accent", False), ("accent", True), ("muted", False)]   # Base, Inj s., Inj e., Tail
+
+
+def cursor_pen(k):
+    from .theme import T
+    tok, dash = CURSOR_TOKENS[k]
+    return pg.mkPen(T(tok), width=2, style=QtCore.Qt.DashLine if dash else QtCore.Qt.SolidLine)
 
 
 class ExportTab(QtWidgets.QWidget):
@@ -40,16 +46,19 @@ class ExportTab(QtWidgets.QWidget):
         self.plot_top = make_time_plot("Time (s)", "", legend=False)
         self.lane = EventLane(hub, [self.plot_top], lambda t: t)
         self.cursors = []
-        for nm, col in zip(CURSOR_NAMES, CURSOR_COLORS):
-            ln = pg.InfiniteLine(angle=90, movable=True, pen=pg.mkPen(col, width=2),
-                                 label=nm, labelOpts={"position": 0.9, "color": col})
+        from .theme import T
+        for k, nm in enumerate(CURSOR_NAMES):
+            ln = pg.InfiniteLine(angle=90, movable=True, pen=cursor_pen(k),
+                                 label=nm, labelOpts={"position": 0.9, "color": T(CURSOR_TOKENS[k][0])})
             self.plot_top.addItem(ln, ignoreBounds=True)
             ln.sigPositionChanged.connect(self._cursor_moved)
             self.cursors.append(ln)
         self.sp_cur = [FloatEdit(0, -1e7, 1e7, 2, 1, " s") for _ in CURSOR_NAMES]
         for sp in self.sp_cur:
             sp.valueChanged.connect(self._spin_changed)
-        self.cb_lock = QtWidgets.QCheckBox("Lock cursors to Inj s.")
+        self.cb_lock = QtWidgets.QCheckBox("Lock cursors to injection time")
+        self.cb_lock.setToolTip("Dragging Inj s. (Base e.) moves all four cursors as a group: set them once, then "
+                                "move the group to the next injection of the same length")
         self.btn_zoom = QtWidgets.QPushButton("Auto zoom / reset zoom")
         self._zoomed = False
 
@@ -86,6 +95,17 @@ class ExportTab(QtWidgets.QWidget):
         self.tbl.setHorizontalHeaderLabels(["Use", "Name", "Ch", "Conc", "Unit", "Inj start (min)", "Inj len (s)"])
         self.tbl.verticalHeader().setVisible(False)
         self.tbl.itemChanged.connect(self._tbl_edited)
+        self.btn_edit = QtWidgets.QPushButton("Edit")
+        self.btn_edit.setCheckable(True)
+        self.btn_edit.setToolTip("Edit name, concentration, unit, injection start or length of the collected "
+                                 "injections; press Edit again to finish")
+        self.btn_edit.toggled.connect(self._edit_mode)
+        self.tbl.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.tbl.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        self.tbl.setObjectName("collected_injections")
+        self.tbl_inj.setObjectName("injection_events")
+        self.plot_top.setObjectName("sensorgram_cut")
+        self.plot_bot.setObjectName("collected_injections_plot")
         self.btn_del = QtWidgets.QPushButton("Delete")
         self.btn_clear = QtWidgets.QPushButton("Clear all")
         self.btn_scr = QtWidgets.QPushButton("Export Scrubber2…")
@@ -106,7 +126,7 @@ class ExportTab(QtWidgets.QWidget):
         s_src.addWidget(self.lbl_src)
         s_cur = Section("Cursors", "ex_cursors")
         cf = s_cur.form()
-        for nm, sp in zip(CURSOR_NAMES, self.sp_cur):
+        for nm, sp in zip(["Base s.", "Base e. / Inj s.", "Inj e.", "Tail"], self.sp_cur):
             cf.addRow(nm, sp)
         s_cur.addWidget(self.cb_lock)
         s_cur.addWidget(self.btn_zoom)
@@ -122,7 +142,9 @@ class ExportTab(QtWidgets.QWidget):
         s_ev.addWidget(self.cb_only_inj)
         self.tbl_inj.setMinimumHeight(170)
         s_ev.addWidget(self.tbl_inj, 1)
-        hint = QtWidgets.QLabel("Double-click an event to place the cursors")
+        hint = QtWidgets.QLabel("Double-click an injection to move Base e. (Inj s.) there; the other cursors "
+                                "follow the lock / auto-cut timing")
+        hint.setWordWrap(True)
         hint.setObjectName("Hint")
         s_ev.addWidget(hint)
         s_auto = Section("Auto-cut timing", "ex_auto")
@@ -141,18 +163,20 @@ class ExportTab(QtWidgets.QWidget):
         self.tbl.setMinimumHeight(140)
         s_col.addWidget(self.tbl, 1)
         dl = QtWidgets.QHBoxLayout()
-        dl.addWidget(self.btn_del)
-        dl.addWidget(self.btn_clear)
+        dl.addWidget(self.btn_edit)
+        dl.addWidget(danger(self.btn_del))
+        dl.addWidget(danger(self.btn_clear))
         s_col.addLayout(dl)
         s_out = Section("Export", "ex_export")
         g = QtWidgets.QGridLayout()
         g.addWidget(self.btn_scr, 0, 0)
-        g.addWidget(self.btn_td, 0, 1)
+        g.addWidget(primary(self.btn_td), 0, 1)
         g.addWidget(self.btn_csv, 1, 0)
         g.addWidget(self.btn_img, 1, 1)
         g.addWidget(self.btn_save, 2, 0)
         g.addWidget(self.btn_load, 2, 1)
-        g.addWidget(primary(self.btn_kin), 3, 0, 1, 2)
+        self.btn_kin.setFlat(True)
+        g.addWidget(self.btn_kin, 3, 0, 1, 2)
         s_out.addLayout(g)
         bot_ctrl = section_panel(s_col, s_out)
 
@@ -205,7 +229,7 @@ class ExportTab(QtWidgets.QWidget):
         self.collected = []
         self._fill_events()
         self.reload()
-        if s.n_scans:
+        if len(s.time_s):
             t = s.time_s
             span = t[-1] - t[0]
             for k, f in enumerate((0.1, 0.2, 0.4, 0.6)):
@@ -223,7 +247,7 @@ class ExportTab(QtWidgets.QWidget):
         return self.s.time_s.copy(), y, name, ch
 
     def reload(self):
-        if self.s is None or not self.s.params:
+        if self.s is None or not self.s.has_sensorgram:
             return
         t, y, name, ch = self.series()
         self.plot_top.getPlotItem().clearPlots()
@@ -251,7 +275,15 @@ class ExportTab(QtWidgets.QWidget):
         self.cut_event(self._evs[row])
 
     def cut_event(self, e):
-        self.place_cursors(e.time_s)
+        if self.cb_lock.isChecked():
+            d = e.time_s - self.cursors[1].value()          # move the locked group
+            for ln in self.cursors:
+                ln.blockSignals(True)
+                ln.setPos(ln.value() + d)
+                ln.blockSignals(False)
+            self._sync_spins()
+        else:
+            self.place_cursors(e.time_s)
         self.ed_name.setText((e.sample.strip() if e.sample.strip() not in ("", "-") else f"Inj {e.time_s / 60:.1f} min"))
         self.sp_conc.setValue(e.concentration)
         if e.conc_unit in UNIT_FACTORS:
@@ -354,13 +386,18 @@ class ExportTab(QtWidgets.QWidget):
         self.plot_bot.clear()
         self.plot_bot.addLegend(offset=(-10, 10), labelTextSize="9pt")
         n = max(1, len(self.collected))
+        if not self.collected:
+            plot_hint(self.plot_bot, "Add injections with  >> Add injection  to see aligned curves")
+            return
+        cols = ramp_colors(n)
+        order = np.argsort(np.argsort([d.get("conc", 0) or 0 for d in self.collected], kind="stable"))
         for k, d in enumerate(self.collected):
             if not d.get("use", True):
                 continue
-            col = pg.intColor(k, hues=max(n, 6))
+            col = cols[order[k]]
             self.plot_bot.plot(d["t"], self.corrected(d), pen=pg.mkPen(col, width=1.5),
                                name=f"{d['name']} ({d['conc']:g} {d['unit']})")
-        self.plot_bot.addItem(pg.InfiniteLine(0, angle=90, pen=pg.mkPen("#e76f51", style=QtCore.Qt.DashLine)))
+        self.plot_bot.addItem(pg.InfiniteLine(0, angle=90, pen=series_pen("cursor")))
 
     def _fill_table(self):
         self.tbl.blockSignals(True)
@@ -374,7 +411,7 @@ class ExportTab(QtWidgets.QWidget):
                     f"{d['inj_len']:.1f}"]
             for c, v in enumerate(vals):
                 item = QtWidgets.QTableWidgetItem(v)
-                if c in (1, 4):
+                if c == 1:
                     item.setFlags(QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsSelectable)
                 self.tbl.setItem(r, c + 1, item)
         self.tbl.resizeColumnsToContents()
@@ -392,11 +429,40 @@ class ExportTab(QtWidgets.QWidget):
                 d["conc"] = float(it.text())
             elif c == 4:
                 d["unit"] = it.text()
+            elif c == 5:
+                self._recut(d, float(it.text()) * 60.0)
             elif c == 6:
                 d["inj_len"] = float(it.text())
         except ValueError:
             pass
+        if c == 5:
+            self._fill_table()
         self.redraw_bottom()
+
+    def _edit_mode(self, on):
+        self.tbl.setEditTriggers(QtWidgets.QAbstractItemView.DoubleClicked | QtWidgets.QAbstractItemView.EditKeyPressed
+                                 | QtWidgets.QAbstractItemView.SelectedClicked if on
+                                 else QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.btn_edit.setText("Done editing" if on else "Edit")
+        if on and self.tbl.currentRow() >= 0:
+            self.tbl.editItem(self.tbl.item(self.tbl.currentRow(), 1))
+
+    def _recut(self, d, new_start_s):
+        """Move an injection's start: cut the same base / injection / tail lengths at the new time."""
+        if self.s is None:
+            return
+        tail = float(d["t"][-1]) if len(d["t"]) else d["inj_len"]
+        cur = self.cmb_src.currentIndex()
+        try:
+            self.cmb_src.blockSignals(True)
+            self.cmb_src.setCurrentIndex(d["ch"])
+            tt, yy, name, ch = self._cut(new_start_s - d["base_len"], new_start_s, new_start_s + d["inj_len"],
+                                         new_start_s + tail)
+        finally:
+            self.cmb_src.setCurrentIndex(cur)
+            self.cmb_src.blockSignals(False)
+        if tt.size >= 3:
+            d.update(t=tt, y=yy, t_abs=new_start_s)
 
     def delete_selected(self):
         rows = sorted({i.row() for i in self.tbl.selectedIndexes()}, reverse=True)
@@ -441,12 +507,20 @@ class ExportTab(QtWidgets.QWidget):
                 cs = self._export_curves()
                 hdr, cols = [], []
                 for c in cs:
-                    hdr += [f"{c['name']} t(s)", f"{c['name']} y (C={c['conc']:.4g} M)"]
+                    unit = self.sg.scale_for(self.sg.cmb_p1.currentText())[1]
+                    hdr += [f"{c['name']} time (s)", f"{c['name']} response ({unit}; C={c['conc']:.4g} M)"]
                     cols += [c["t"], c["y"]]
+                from .export_all import processing_text
+                corr = self.cmb_corr.currentText()
+                meta = exporters.meta_header(self.s.m.path, self.cmb_src.currentText(),
+                                             processing_text(self.sg) + f"; baseline correction: {corr}",
+                                             [f"Parameter: {self.sg.ylabel(self.sg.cmb_p1.currentText())}",
+                                              "Time is seconds from the injection start"])
+                tbl = [(None, hdr, exporters.cols_to_rows(cols))]
                 if fn.lower().endswith(".xlsx"):
-                    exporters.export_xlsx(fn, {"Injections": (hdr, cols)})
+                    exporters.write_workbook(fn, {"Injections": {"meta": meta, "tables": tbl}})
                 else:
-                    exporters.export_curves_csv(fn, cols, hdr)
+                    exporters.write_tables_csv(fn, tbl, meta)
         if 'fn' in locals() and fn:
             info(self, f"Saved {fn}")
 
@@ -463,11 +537,14 @@ class ExportTab(QtWidgets.QWidget):
         with open(fn, "w") as f:
             json.dump({"source": self.s.m.path, "rows": rows}, f, indent=1)
 
-    def load_table(self):
-        fn, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Import step table", os.path.dirname(self.s.m.path), "JSON (*.json)")
+    def load_table(self, fn=None):
+        if not fn:
+            fn, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Import step table", os.path.dirname(self.s.m.path),
+                                                          "Step table (*.json);;All files (*)")
         if not fn:
             return
-        rows = json.load(open(fn))["rows"]
+        with open(fn, encoding="utf-8") as f:
+            rows = json.load(f)["rows"]
         for r in rows:
             self.cmb_src.setCurrentIndex(int(r.get("ch", 0)))
             ts = r["t_inj_start"]
